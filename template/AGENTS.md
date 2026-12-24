@@ -35,4 +35,4 @@
 - 구현·수정으로 달라진 관련 프로젝트 사실은 [PROJECT.md](docs/ai/PROJECT.md)에, 다음 작업에 필요한 상태는 [HANDOFF.md](docs/ai/HANDOFF.md)에 반영한다. 기존 기록과 실제 파일을 대조한다.
 - 질문이나 검토에서 발견한 문서 불일치는 근거와 함께 알린다. 구현 중 기록을 갱신할 때도 확인한 관련 사실만 반영하고 기존 계획·사용자 기록은 보존한다.
 - 먼저 설치 상태와 Git의 실제 추적 여부를 확인한다. 새 공통 정책·스킬·훅을 수정할 때 적용 범위가 생략됐다면 프로젝트 전용인지 공통 원본까지인지 확인한다. 영향받는 문서·생성본·설정 참조도 함께 검증한다.
-- 하네스 변경은 프로젝트 전용과 공통 원본의 적용 범위를 확인한다. 공통 원본 게시는 [UnityHarness 원본 관리 문서](https://github.com/ReversePI78/UnityHarness/blob/main/docs/harness-maintenance.md)를 따른다. 스킬·역할 변경 후 Claude 생성본을 동기화하고, 하네스 변경을 마칠 때 `pwsh -NoProfile -File scripts/ai/check-harness.ps1`을 실행한다.
+- 하네스 변경은 프로젝트 전용과 공통 원본의 적용 범위를 확인한다. 공통 원본 게시는 [UnityStudioKit 원본 관리 문서](https://github.com/ReversePI78/UnityStudioKit/blob/main/docs/harness-maintenance.md)를 따른다. 스킬·역할 변경 후 Claude 생성본을 동기화하고, 하네스 변경을 마칠 때 `pwsh -NoProfile -File scripts/ai/check-harness.ps1`을 실행한다.

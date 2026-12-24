@@ -1,10 +1,12 @@
-# 개인 Unity Codex·Claude 하네스
+# UnityStudioKit
+
+Unity 프로젝트에서 기획·아트·개발 에이전트의 설계·제작·검수를 연결하는 Codex·Claude 도구 모음
 
 ## 사용자 호출
 
-원본 저장소는 [ReversePI78/UnityHarness](https://github.com/ReversePI78/UnityHarness)이다. 대상 Unity 프로젝트에서 Codex 또는 Claude Code에 다음처럼 요청한다.
+원본 저장소는 [ReversePI78/UnityStudioKit](https://github.com/ReversePI78/UnityStudioKit)이다. 대상 Unity 프로젝트에서 Codex 또는 Claude Code에 다음처럼 요청한다.
 
-> `https://github.com/ReversePI78/UnityHarness`의 원본을 가져와 README.md를 읽고 이 프로젝트에 하네스를 적용해줘.
+> `https://github.com/ReversePI78/UnityStudioKit`의 원본을 가져와 README.md를 읽고 이 프로젝트에 하네스를 적용해줘.
 
 이미 내려받은 원본이 있다면 경로로 요청할 수도 있다.
 
@@ -38,6 +40,10 @@
 기획 문서(`docs/design/`)는 하네스 배포 파일이 아니라 게임 프로젝트가 소유하는 문서다. 하네스 template에 포함되지 않으므로 하네스를 Git에서 제외해도 기획 문서는 제외 대상에 들어가지 않는다. 형식 검사는 `scripts/ai/check-design.ps1`이 담당하며, 검증 훅은 `docs/design/` 아래 변경을 `design` 종류로 분리해 하네스 구조 검사나 코드 검증을 요구하지 않는다.
 
 ## 업데이트 내역
+
+### 2026-12-24 (1.6.1)
+
+- GitHub 저장소명을 UnityStudioKit으로 변경하고 설치·관리 도구의 원본 주소와 안내를 갱신했다.
 
 ### 2026-12-24 (1.6.0)
 
@@ -98,17 +104,17 @@
 ### 2026-12-05 (1.5.0)
 
 - Unity 프로젝트 시작 지침을 줄이고 작업별 자료 열람 조건을 명확히 한다.
-- 원본 관리 절차와 리뷰어를 UnityHarness 원본으로 옮기고 기획·맵·개인 작업 스킬을 선택 설치로 제공한다.
+- 원본 관리 절차와 리뷰어를 UnityStudioKit 원본으로 옮기고 기획·맵·개인 작업 스킬을 선택 설치로 제공한다.
 
 공통 하네스 원본을 변경할 때마다 VERSION을 갱신하고, 이 절의 맨 위에 변경 날짜(YYYY-MM-DD), 버전, 주요 변경 내용을 기록한다. 변경 파일과 업데이트 내역은 같은 커밋으로 게시한다.
 
 ### 2026-12-05 (1.4.9)
 
-- UnityHarness 원본의 main 대상 PR만 독립적으로 검토하는 `harness_reviewer`를 추가한다. 같은 기준·head 커밋의 검토와 필수 검사가 확인된 뒤 머지한다.
+- UnityStudioKit 원본의 main 대상 PR만 독립적으로 검토하는 `harness_reviewer`를 추가한다. 같은 기준·head 커밋의 검토와 필수 검사가 확인된 뒤 머지한다.
 
 ### 2026-12-05 (1.4.8)
 
-- 하네스 설정·규칙을 추가·수정·삭제하기 전에 현재 프로젝트에만 적용할지, 공통 변경을 UnityHarness에도 반영할지 확인한다. 일반 프로젝트 문서 갱신은 기존 절차를 따른다.
+- 하네스 설정·규칙을 추가·수정·삭제하기 전에 현재 프로젝트에만 적용할지, 공통 변경을 UnityStudioKit에도 반영할지 확인한다. 일반 프로젝트 문서 갱신은 기존 절차를 따른다.
 - 공통 반영이 확정된 변경은 검증 후 `main` 대상 PR을 열고, 필수 조건이 충족되면 에이전트가 추가 요청 없이 머지한다.
 
 ### 2026-12-05 (1.4.7)
@@ -125,7 +131,7 @@
 ### 2026-12-04 (1.4.5)
 
 - 독립적인 변경 목적별 커밋, 태그가 붙은 한국어 제목, 에이전트의 커밋·PR 제안과 실행 시점을 정했다.
-- 프로젝트는 작업 브랜치에서 `Develop`으로 PR을 열고 Merge commit으로 통합한다. UnityHarness는 작업 브랜치에서 `main`으로 PR을 열며 `main` 머지는 사용자가 직접 수행한다.
+- 프로젝트는 작업 브랜치에서 `Develop`으로 PR을 열고 Merge commit으로 통합한다. UnityStudioKit는 작업 브랜치에서 `main`으로 PR을 열며 `main` 머지는 사용자가 직접 수행한다.
 
 ### 2026-12-04 (1.4.4)
 
@@ -265,7 +271,7 @@ Python 실행 파일은 CODEX_HARNESS_PYTHON, PATH, 현재 사용자 Codex 번�
 
 ## 하네스 개선 제안과 승인 후 게시
 
-하네스 설정과 규칙의 추가·수정·삭제는 적용 범위를 확인한 뒤 진행한다. 사용자가 범위를 지정하지 않았으면 현재 프로젝트에만 적용할지, 재사용할 공통 부분을 UnityHarness에도 반영할지 변경 전에 묻는다. 프로젝트별 기록은 `docs/`에, 새 공통 에이전트 절차는 하네스 지침이나 스킬에 둔다.
+하네스 설정과 규칙의 추가·수정·삭제는 적용 범위를 확인한 뒤 진행한다. 사용자가 범위를 지정하지 않았으면 현재 프로젝트에만 적용할지, 재사용할 공통 부분을 UnityStudioKit에도 반영할지 변경 전에 묻는다. 프로젝트별 기록은 `docs/`에, 새 공통 에이전트 절차는 하네스 지침이나 스킬에 둔다.
 
 상세 절차는 [개선 안내](docs/harness-maintenance.md)를 따른다. [원본 관리 도구](scripts/manage_harness.py)와 [PowerShell 실행기](scripts/manage-harness.ps1)는 준비된 범위만 처리한다. 작업을 수행하는 Codex 또는 Claude Code가 의미·승인 범위·중요 충돌을 판단하고 도구가 해시 확인·백업·병합·검증을 지원한다. 최초 원격 연결은 별도 승인한 연결 작업으로 수행하고 연결 전에는 로컬 반영과 미게시 상태를 구분해 보고한다. 다른 프로젝트 갱신은 해당 프로젝트에서 적용 요청을 받았을 때 수행한다.
 
