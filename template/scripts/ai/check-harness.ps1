@@ -103,6 +103,27 @@ try {
         }
     }
 
+    # 이 하네스가 배포하는 역할만 검사한다. 사용자가 추가한 역할의 권한은 그대로 둔다.
+    $readRoles = @('game_design_lead', 'game_art_lead', 'unity_development_lead', 'unity_explorer', 'unity_docs_researcher', 'unity_reviewer')
+    $writeRoles = @('game_design_producer', 'game_art_producer', 'unity_developer', 'unity_validator')
+    $roleFolder = Join-Path $root '.codex/agents'
+    if (Test-Path -LiteralPath (Join-Path $roleFolder 'STUDIO_WORKFLOW.md')) {
+        foreach ($name in ($readRoles + $writeRoles)) {
+            $rolePath = Join-Path $roleFolder "$name.toml"
+            if (-not (Test-Path -LiteralPath $rolePath -PathType Leaf)) {
+                Add-Issue $rolePath '필수 역할이 없습니다.'
+                continue
+            }
+            $source = Read-Document $rolePath
+            $mode = if ($name -in $writeRoles) { 'workspace-write' } else { 'read-only' }
+            if ($source -cnotmatch ('(?m)^name\s*=\s*"' + $name + '"\s*$') -or
+                $source -cnotmatch ('(?m)^sandbox_mode\s*=\s*"' + $mode + '"\s*$') -or
+                $source -cnotmatch '(?m)^\[agents\]\s+enabled\s*=\s*false\s*$') {
+                Add-Issue $rolePath "역할 이름·권한($mode)·재위임 금지를 확인하세요."
+            }
+        }
+    }
+
     # Claude 레이어가 있는 프로젝트는 가져오기·역할·훅의 실제 파일도 확인한다.
     $claudePath = Join-Path $root 'CLAUDE.md'
     if ((Test-Path -LiteralPath $claudePath) -or (Test-Path -LiteralPath (Join-Path $root '.claude'))) {
@@ -118,6 +139,14 @@ try {
             $generated = Join-Path $root ".claude/agents/$($role.BaseName).md"
             if (-not (Test-Path -LiteralPath $generated -PathType Leaf)) { Add-Issue $generated 'Claude role is missing'; continue }
             $roleText = Read-Document $generated
+            if ($role.BaseName -in ($readRoles + $writeRoles)) {
+                $tools = [regex]::Match($roleText, '(?m)^disallowedTools:\s*([^\r\n]+)').Groups[1].Value -split '\s*,\s*'
+                foreach ($tool in @('Write', 'Edit', 'MultiEdit', 'NotebookEdit')) {
+                    if (($tool -in $tools) -ne ($role.BaseName -in $readRoles)) {
+                        Add-Issue $generated "원본과 Claude의 $tool 제한이 일치하지 않습니다."
+                    }
+                }
+            }
             $patterns = @(
                 ('(?m)^name:\s*' + [regex]::Escape($role.BaseName) + '\s*$'),
                 '(?m)^description:\s*\S', '(?m)^model:\s*inherit\s*$', '(?m)^disallowedTools:.*\bAgent\b'
@@ -217,7 +246,7 @@ try {
         exit 1
     }
     Write-Output "PASS harness: AGENTS $agentLineCount/250 lines; $skillCount skills; $referenceCount local references"
-    Write-Output 'Checked required metadata and file existence only; not full YAML or runtime behavior.'
+    Write-Output 'Checked metadata, role restrictions and file existence; not full syntax or runtime behavior.'
     exit 0
 }
 catch {

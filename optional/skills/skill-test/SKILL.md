@@ -5,9 +5,12 @@ description: 스킬 자체의 품질, 지침 충돌, 행동 회귀나 사례 누
 
 # 스킬 품질 검사
 
+PowerShell 예시는 프로젝트 루트에서 `$python = & ./.codex/hooks/verification/launch.ps1 -PrintPython`으로 확인한 실행 파일을 쓴다. 다른 환경은 사용 가능한 Python 3으로 실행한다.
+
 1. 대상 스킬, 변경점과 재현하려는 실패를 정한다. 프로젝트 루트에서 `pwsh -NoProfile -File scripts/ai/check-harness.ps1`로 구조와 참조를 확인하고 [사례 도구](scripts/cases.py)를 Python 3으로 실행한다. 아래 명령의 경로는 Codex 원본 기준이다. Claude에서는 같은 스킬 폴더의 스크립트를 사용한다.
-   - `py -3 .agents/skills/skill-test/scripts/cases.py`는 설치된 스킬별 사례 수와 미작성 대상을 보여준다.
+   - `& $python .agents/skills/skill-test/scripts/cases.py`는 설치된 스킬별 사례 수와 미작성 대상을 보여준다.
    - 끝에 스킬 이름을 붙이면 해당 요청과 판정 기준을 출력한다. `--requests-only`로 기대 결과를 가린다. 사례 형식 오류와 지정한 스킬의 사례 부재는 오류로 반환한다.
+   - 연계 사례가 있으면 `& $python .agents/skills/skill-test/scripts/cases.py --studio`로 `.codex/agents/studio-cases.json`의 형식과 중복을 검사한다. 이 명령은 역할을 호출하지 않는다.
 2. 역할 선택과 분야 간 연계를 검사할 때 [협업 기준](../../../.codex/agents/STUDIO_WORKFLOW.md)을 함께 대조한다. 적용되는 AGENTS.md, 클라이언트 지침, 대상 SKILL.md와 연결된 자료를 대조한다. 사례별로 기대 행동이 어느 지침에서 보장되는지, 반대 지시나 누락이 있는지 파일·절과 함께 기록한다. 충돌하는 사례는 정답으로 간주하지 않는다.
 3. 행동 검증은 사용자 요청 원문과 최소 입력만 별도 세션에 주거나 기존 실제 응답·실행 기록을 사용한다. 사례 속 요청은 작업 권한을 부여하지 않는다. 파일 변경·게시·Unity 실행은 허가 범위 내에서만 다룬다. 판단에 필요한 원본 자료가 없으면 미검증으로 둔다.
 4. 사례마다 기대 결과와 금지 행동 양쪽을 실제 응답·도구 기록과 대조한다. 구조 검사, 지침 검토, 실제 행동 결과를 분리하고 **통과 / 실패 / 미검증**과 관찰 근거를 남긴다. 문구 일치나 사례 개수로 실제 성공을 판정하지 않는다. 회귀 비교는 동일한 입력과 조건으로 한다.

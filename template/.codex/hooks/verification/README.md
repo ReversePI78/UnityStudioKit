@@ -21,14 +21,26 @@ Windows 명령은 cwd에서 상위 폴더를 탐색하여 가장 가까운 `.cod
 
 | 변경 종류 | 기록 종류 |
 |---|---|
-| 코드·스크립트·셰이더 | compile 또는 test |
-| 기획 문서(`docs/design/` 아래 모든 파일) | design |
-| 문서·설정·asmdef 등 | structure |
+| C#과 컴파일 입력(`.cs`, `.asmdef`, `.asmref`, `.csproj`, `.sln`, `.slnx`, `.props`, `.targets`, `Packages/manifest.json`, `Packages/packages-lock.json`) | csharp-compile 또는 csharp-test |
+| 그 밖의 코드·스크립트(`.cjs`, `.mjs` 포함)·셰이더 | compile 또는 test |
+| 프로젝트 루트의 `docs/design/` 아래 Markdown·CSV | design |
+| 그 밖의 문서·설정 | structure |
 | 씬·프리팹·자산·meta·UI 자산 | unity |
 | 그 밖의 파일 | review |
 | 공백/충돌 표식 | diff, 보조 기록 |
 
-완료 종료 코드가 확인된 단독 dotnet build/test, pytest, python -m pytest/unittest, cargo check/test, go test, npm test, pwsh -NoProfile -File ...check-harness.ps1(structure), pwsh -NoProfile -File ...check-design.ps1(design), git diff --check를 좁게 자동 인식한다. 기획 문서만 바꾼 작업은 `check-design.ps1` 한 번으로 완료 근거가 생기며 하네스 구조 검사나 코드 검증을 요구하지 않는다. 배치·리다이렉션·파이프·도움말·테스트 수집만 하는 명령은 자동 통과로 인정하지 않는다. 인식 밖의 실제 검사는 실행기로 감싼다.
+훅 이벤트의 cwd를 프로젝트 루트로 삼는다. 도구의 작업 폴더와 로컬 영수증의 실행 폴더가 모두 이 루트와 일치해야 한다. 상대 작업 경로도 이 루트를 기준으로 해석한다. 다른 폴더에서 실행한 검사는 대상과 결과를 별도로 보고한다.
+
+Bash·exec_command·PowerShell에서 완료 종료 코드가 확인된 단독 명령을 자동 인식한다. 배치·리다이렉션·파이프 명령은 자동 인식하지 않는다. 자동 기록과 직접·위임 실행 모두 도움말, 버전 표시, 테스트 목록·수집만 요청한 명령을 제외한다.
+
+실행 파일은 프로젝트 밖에 있어도 된다. 검사 인수는 따옴표와 옵션 값을 분리해 대조한다. `../` 또는 절대 경로 등으로 루트 밖을 가리키는 인수, 범위를 확인할 수 없는 변수·응답 파일은 인정하지 않는다. 출력 경로도 이 제한을 받는다. 실행기가 검사 종류나 대상을 거부하면 명령 실행과 영수증 발급 전에 종료 코드 2를 반환한다. 실제 검사가 필요하다면 프로젝트 절차에 따라 직접 실행하고 범위와 결과를 보고한다.
+
+- `dotnet build`와 `dotnet test`는 C# 범위에 기록한다. 실행기의 `--kind compile`과 `--kind test`도 대응하는 dotnet 명령을 직접 실행하면 C# 검사로 기록한다. MSBuild·csc·mcs 직접 실행은 컴파일에만 해당한다. 위 컴파일 입력을 바꾸면 이전 C# 검사 근거도 다시 대조한다.
+- 실행기로 Unity를 직접 사용할 때는 현재 루트의 `-projectPath`를 명시한다. `test`와 `csharp-test`에는 `-runTests`도 필요하다. 에디터 시작·종료만으로 테스트 완료를 인정하지 않는다.
+- 프로젝트 내부 PowerShell 스크립트로 실제 C# 검사를 실행할 때는 `--kind csharp-compile` 또는 `--kind csharp-test`에 `pwsh -NoProfile -File <스크립트 경로>`를 사용한다. Python·npm 등 다른 실행기의 검사는 C# 검사로 기록할 수 없다. 실행 불가 사유는 해당 종류에 `--unavailable`로 남긴다.
+- `pytest`, `python -m pytest`, `python -m unittest`, `cargo check/test`, `go test`, `npm test`는 C#과 분리해 기록한다. 두 범위를 함께 수정하면 각각 관련 검사가 필요하다. `git diff --check`는 보조 기록이다.
+- `pwsh -NoProfile -File scripts/ai/check-design.ps1`은 기획 문서와 CSV, `pwsh -NoProfile -File scripts/ai/check-harness.ps1`은 하네스 구조 검사로 기록한다. 절대 경로도 현재 프로젝트의 같은 스크립트를 가리켜야 한다. 실행기로 감싼 경우에도 스크립트의 경로와 검사 종류를 대조한다. 이때 `-ProjectRoot`를 지정한다면 현재 루트만 허용한다.
+- 공통 하네스 검사에서 인정하는 파일은 루트의 `AGENTS.md`·`CLAUDE.md`, `docs/ai/`·`.agents/skills/`·`.codex/`·`.claude/` 아래 Markdown, `.claude/settings.local.json`이다. `.codex/agents/STUDIO_WORKFLOW.md`가 있으면 공통 스크립트가 확인하는 역할 10개의 TOML도 인정한다. 사용자 추가 역할은 제외한다. 이 범위 밖의 문서와 설정도 바꿨다면 해당 파일까지 실제로 확인하는 검사를 `--kind structure`로 기록한다.
 
 다음 예시는 **Unity 루트 cwd** 기준이며 실제 프로젝트의 검사 실행 파일/인수를 사용한다.
 
@@ -39,7 +51,7 @@ $verificationCheck = './.codex/hooks/verification/check.py'
 & $verificationPython $verificationCheck --kind test --label '훅 재현 테스트' -- $verificationPython ./.codex/hooks/verification/test_verification.py
 ```
 
-실행기는 인수 배열 그대로 실제 프로세스를 실행하고 완료 후 종료 코드와 영수증 ID를 출력한다. 0은 pass, 비정상 종료는 fail, 실행 파일 부재/명시적 불가는 unavailable이다. 출력과 실제 실행 범위를 확인한다. 테스트가 실행되지 않은 0을 실제 테스트 성공으로 표현하지 않는다. 단순 출력·파일 읽기·준비 상태를 compile/test로 감싸 기록을 만들지 않는다.
+실행기는 인수 배열 그대로 실제 프로세스를 실행하고 완료 후 종료 코드와 영수증 ID를 출력한다. 0은 pass, 비정상 종료는 fail, 실행 파일 부재/명시적 불가는 unavailable이다. 검사 종류만으로는 빌드 대상, 테스트 필터, 사용자 래퍼 내부 명령과 실제 검사한 파일을 확인할 수 없다. 출력과 실제 실행 범위를 확인한다. 테스트가 실행되지 않은 0을 실제 테스트 성공으로 표현하지 않는다. 단순 출력·파일 읽기·준비 상태를 compile/test로 감싸 기록을 만들지 않는다.
 
 ```powershell
 & $verificationPython $verificationCheck --kind unity --unavailable '현재 세션에 Unity 검증 도구가 없음'

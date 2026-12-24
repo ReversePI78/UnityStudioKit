@@ -20,10 +20,10 @@
 
 ## Claude에서의 차이
 
-- 역할 위임은 [협업 기준](.codex/agents/STUDIO_WORKFLOW.md)과 [역할 목록](.codex/agents/README.md)을 따른다. 리드와 기존 보조 역할은 Codex 원본과 같은 이름으로 호출하며, 합계 동시 2개 제한과 추가 위임 금지를 적용한다.
+- 역할 위임은 [협업 기준](.codex/agents/STUDIO_WORKFLOW.md)과 [역할 목록](.codex/agents/README.md)을 따른다. Codex와 같은 역할 이름을 사용한다. 메인이 리드와 제작자를 분리해 배정하고 주요 결과는 새 담당자가 독립 검수한다. 동시 최대 두 명, 재위임 금지, 파일·Editor별 쓰기 담당 한 명을 지킨다. 제작자의 쓰기 범위는 배정된 파일, 검증 담당은 검사 산출물로 제한한다.
 - 읽기 전용 리드·조사·문서·리뷰의 쓰기 도구 차단은 Bash·PowerShell·MCP 쓰기까지 막는 파일 샌드박스가 아니다. 이 도구들도 읽기 전용 지침으로 제한한다.
 - 도구 이름: Codex의 apply_patch는 Edit/Write, exec_command는 Bash 또는 PowerShell에 해당한다.
-- 검증 기록: Claude의 도구 결과에는 종료 코드가 전달되지 않을 수 있으므로 자동 인식에 의존하지 않는다. 기록할 검사는 Bash 도구에서 `check.py`로 감싸 실행한다. PowerShell 도구로 실행한 검사는 자동 인식되지 않는다.
+- 검증 기록: Claude의 도구 결과에는 종료 코드가 전달되지 않을 수 있으므로 자동 인식에 의존하지 않는다. 기록할 검사는 Bash 도구에서 `check.py`로 감싸 실행한다. PowerShell도 종료 코드가 전달된 경우에만 지원하는 단일 검사 명령을 자동 인식한다.
 
   ```bash
   PW="${CODEX_VERIFICATION_POWERSHELL:-$(command -v pwsh || echo "$USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe")}"

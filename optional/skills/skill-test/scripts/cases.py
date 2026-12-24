@@ -40,13 +40,23 @@ def collect(root, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("skill", nargs="?")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("skill", nargs="?")
+    selection.add_argument("--studio", action="store_true", help="프로젝트 협업 사례 검사")
     parser.add_argument("--requests-only", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
-    for key, rows in collect(root, args.skill):
+    if args.studio:
+        path = root.parents[1] / ".codex/agents/studio-cases.json"
+        rows = validate(json.loads(path.read_text(encoding="utf-8-sig")), path)
+        if len({row["request"].strip() for row in rows}) != len(rows):
+            raise ValueError(f"{path}: 중복 요청을 구분하세요.")
+        groups = [("studio", rows)]
+    else:
+        groups = collect(root, args.skill)
+    for key, rows in groups:
         print(key, f"{len(rows)}건" if rows else "미작성")
-        if args.skill or args.requests_only:
+        if args.skill or args.studio or args.requests_only:
             for i, row in enumerate(rows, 1):
                 print(f'{i}. {row["request"]}')
                 if not args.requests_only:

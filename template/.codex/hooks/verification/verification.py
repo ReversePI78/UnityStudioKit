@@ -5,8 +5,9 @@ import contextlib
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -16,12 +17,27 @@ import uuid
 STORE = Path(os.environ.get('CODEX_VERIFICATION_STATE', str(Path(tempfile.gettempdir()) / 'CodexVerificationHooks-v1')))
 SKIP = {'.git', 'Library', 'Temp', 'Logs', 'obj', 'bin', 'node_modules', '.venv', 'venv', '__pycache__', '.cache'}
 LIMIT = 30000
-CODE = {'.cs', '.py', '.js', '.jsx', '.ts', '.tsx', '.cpp', '.c', '.h', '.hpp', '.rs', '.go', '.java', '.kt', '.swift', '.sh', '.ps1', '.cmd', '.bat', '.shader', '.hlsl', '.cginc'}
+CSHARP = {'.cs', '.asmdef', '.asmref', '.csproj', '.sln', '.slnx', '.props', '.targets'}
+CODE = {'.py', '.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx', '.cpp', '.c', '.h', '.hpp', '.rs', '.go', '.java', '.kt', '.swift', '.sh', '.ps1', '.cmd', '.bat', '.shader', '.hlsl', '.cginc'}
 UNITY = {'.unity', '.prefab', '.asset', '.mat', '.controller', '.anim', '.meta', '.uxml', '.uss'}
-STRUCTURE = {'.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.xml', '.ini', '.cfg', '.asmdef', '.asmref', '.props', '.csproj', '.sln'}
+STRUCTURE = {'.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.xml', '.ini', '.cfg'}
 GUIDE = str(Path(__file__).resolve().with_name('README.md'))
 
-KIND_CATEGORY = {'structure': 'structure', 'design': 'design', 'review': 'review', 'compile': 'code', 'test': 'code', 'unity': 'unity', 'diff': 'diff'}
+KIND_CATEGORY = {
+    'structure': 'structure', 'harness': 'structure', 'design': 'design', 'review': 'review',
+    'compile': 'code', 'test': 'code', 'csharp-compile': 'csharp-code', 'csharp-test': 'csharp-code',
+    'unity': 'unity', 'diff': 'diff',
+}
+CHECK_SCRIPTS = {'check-harness.ps1': 'structure', 'check-design.ps1': 'design'}
+HARNESS_ROLES = {'.codex/agents/' + role + '.toml' for role in (
+    'game_design_lead', 'game_art_lead', 'unity_development_lead', 'unity_explorer', 'unity_docs_researcher',
+    'unity_reviewer', 'game_design_producer', 'game_art_producer', 'unity_developer', 'unity_validator',
+)}
+NON_CHECK_ARGS = {
+    '--help', '-help', '/help', '-h', '-?', '/?', '--version', '-version', '/version', '--info',
+    '--collect-only', '--collectonly', '--co', '--list-tests', '--listtests', '/listtests', '--list',
+    '--no-run', '--dry-run', '--list-sdks', '--list-runtimes', '--markers', '--fixtures', '--setup-plan',
+}
 
 def norm(value):
     return os.path.normcase(os.path.abspath(value))
@@ -52,19 +68,42 @@ def file_hash(path):
     except FileNotFoundError:
         return 'missing'
 
-def category(path):
-    # 기획 문서(docs/design 아래)는 하네스 구조 검사가 아니라 기획 형식 검사로 확인한다.
-    parts = [part.lower() for part in Path(path).parts]
-    if any(parts[i:i + 2] == ['docs', 'design'] for i in range(len(parts) - 2)):
+def category(path, root=None):
+    path = Path(path)
+    if root is not None:
+        if not path.is_relative_to(root):
+            return 'review'
+        path = path.relative_to(root)
+    suffix = path.suffix.lower()
+    parts = [part.lower() for part in path.parts]
+    if suffix in CSHARP or (path.parent.name.lower() == 'packages' and
+                            path.name.lower() in {'manifest.json', 'packages-lock.json'}):
+        return 'csharp-code'
+    design = ['docs', 'design']
+    if suffix in {'.md', '.csv'} and (parts[:2] == design or
+            (root is None and any(parts[i:i + 2] == design for i in range(len(parts) - 2)))):
         return 'design'
-    suffix = Path(path).suffix.lower()
     if suffix in CODE:
         return 'code'
     if suffix in UNITY:
         return 'unity'
-    if suffix in STRUCTURE or Path(path).name.lower() in {'dockerfile', 'makefile'}:
+    if suffix in STRUCTURE or path.name.lower() in {'dockerfile', 'makefile'}:
         return 'structure'
     return 'review'
+
+def in_scope(path, root, kind):
+    if kind == 'diff':
+        return True
+    if category(path, root) != KIND_CATEGORY[kind]:
+        return False
+    if kind != 'harness':
+        return True
+    # 공통 check-harness.ps1이 읽는 문서만 인정한다. 프로젝트에서 추가한 경로는 별도로 확인한다.
+    relative = Path(path).relative_to(root).as_posix().lower()
+    if relative in HARNESS_ROLES:
+        return (Path(root) / '.codex/agents/STUDIO_WORKFLOW.md').is_file()
+    return (relative in {'agents.md', 'claude.md', '.claude/settings.local.json'} or
+            (relative.endswith('.md') and relative.startswith(('docs/ai/', '.agents/skills/', '.codex/', '.claude/'))))
 
 def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,9 +187,13 @@ def tool_input(payload):
         return value
     return {'command': value if isinstance(value, str) else ''}
 
+def tool_cwd(payload):
+    args = tool_input(payload)
+    return norm(os.path.join(payload.get('cwd') or os.getcwd(), args.get('workdir') or args.get('cwd') or '.'))
+
 def explicit_paths(payload):
     args = tool_input(payload)
-    root = norm(args.get('workdir') or args.get('cwd') or payload['cwd'])
+    root = tool_cwd(payload)
     paths = []
     command = args.get('command', args.get('cmd', ''))
     if isinstance(command, str) and ('*** Begin Patch' in command):
@@ -160,8 +203,8 @@ def explicit_paths(payload):
             paths.append(args[key])
     return [norm(p if os.path.isabs(p) else os.path.join(root, p.strip())) for p in paths]
 
-def fingerprints(state, cat=None):
-    return {p: file_hash(p) for p in sorted(state['changed']) if cat is None or category(p) == cat}
+def fingerprints(state, kind=None):
+    return {p: file_hash(p) for p in sorted(state['changed']) if kind is None or in_scope(p, state['root'], kind)}
 
 def refresh(state, snapshot, issues):
     previous = state['snapshot']
@@ -207,25 +250,122 @@ def exit_code(response):
             return int(match.group(1))
     return None
 
-def auto_kind(command):
-    """Only narrowly recognizable standalone checks; no echo/batch false passes."""
-    command = command.strip()
-    if any(token in command for token in ('\n', ';', '&&', '||', '|', '>', '`', '$(')):
+def project_script(path, root):
+    name = Path(path).name.lower()
+    expected = Path(root).resolve() / 'scripts' / 'ai' / name
+    if name in CHECK_SCRIPTS and (Path(root) / path).resolve() == expected:
+        return CHECK_SCRIPTS[name]
+    return None
+
+def validate_arguments(args, root, unity):
+    """실행기 경로는 제외하고 검사 인수의 상대·절대 경로와 옵션 값을 같은 기준으로 대조한다."""
+    project = Path(root).resolve()
+    project_target = False
+    for i, arg in enumerate(args):
+        option = re.fullmatch(r'(-{1,2}[\w-]+|/(?:p|t|property|target)(?=[:=]))(?:[=:](.*))?', arg, re.I)
+        name = (option[1] if option else arg).lower()
+        if name in NON_CHECK_ARGS or arg == '-V':
+            raise ValueError('도움말·버전·목록·수집만 요청한 명령은 검사로 기록하지 않습니다.')
+        value = option[2] if option else arg
+        if name in {'-projectpath', '--projectpath', '-projectroot'}:
+            if value is None and i + 1 < len(args):
+                value = args[i + 1]
+            if not value or (project / value).resolve() != project:
+                raise ValueError('프로젝트 경로가 현재 루트와 다릅니다.')
+            if name == '-projectpath':
+                project_target = True
+        if not value:
+            continue
+        # MSBuild 속성, 단축 옵션에 붙여 쓴 경로와 인용된 경로도 분리한다.
+        if name in {'/p', '-p', '--property', '/property'} and '=' in value:
+            value = value.split('=', 1)[1]
+        value = re.sub(r'^-[sctC](?=\.|[/\\]|[A-Za-z]:)', '', value).strip('"\'')
+        if value.startswith(('@', '~')) or '$' in value or re.search(r'%[^%]+%', value):
+            raise ValueError('간접 경로나 응답 파일의 검사 범위를 확인할 수 없습니다.')
+        windows = PureWindowsPath(value)
+        if windows.drive and (os.name != 'nt' or not windows.is_absolute()):
+            raise ValueError('확인할 수 없는 드라이브 경로입니다.')
+        path = project / value.replace('\\', '/')
+        if not path.resolve().is_relative_to(project):
+            raise ValueError('프로젝트 밖의 경로가 포함된 검사입니다.')
+    if unity and not project_target:
+        raise ValueError('Unity 검사에는 현재 루트를 가리키는 -projectPath가 필요합니다.')
+
+def execution_kind(kind, command, root):
+    """명시한 검사도 알려진 실행 파일과 스크립트의 범위를 따른다."""
+    if not command:
+        return kind
+    executable = Path(command[0]).name.lower().removesuffix('.exe')
+    unity = executable in {'unity', 'unity-editor'}
+    validate_arguments(command[1:], root, unity)
+    for i, arg in enumerate(command):
+        if Path(arg).name.lower() not in CHECK_SCRIPTS:
+            continue
+        if (project_script(arg, root) != kind or executable not in {'pwsh', 'powershell'} or
+                i == 0 or command[i - 1].lower() != '-file'):
+            raise ValueError('검사 스크립트 경로나 검사 종류가 현재 프로젝트와 다릅니다.')
+        options = command[i + 1:]
+        if options and not (len(options) == 2 and options[0].lower() == '-projectroot' and
+                            norm(os.path.join(root, options[1])) == norm(root)):
+            raise ValueError('현재 프로젝트 루트에서 실행한 검사만 기록할 수 있습니다.')
+        return 'harness' if kind == 'structure' else kind
+    if kind in {'compile', 'test', 'csharp-compile', 'csharp-test'}:
+        action = kind.removeprefix('csharp-')
+        if executable in {'dotnet', 'msbuild'} and any(
+                Path(arg).suffix.lower() in {'.fsproj', '.vbproj', '.vcxproj'} for arg in command[1:]):
+            raise ValueError('다른 언어의 프로젝트는 C# 검사로 기록할 수 없습니다.')
+        if executable == 'dotnet':
+            actions = {'build': 'compile', 'msbuild': 'compile', 'test': 'test', 'vstest': 'test'}
+            if len(command) < 2 or actions.get(command[1].lower()) != action:
+                raise ValueError('dotnet 명령과 검사 종류가 일치하지 않습니다.')
+            return 'csharp-' + action
+        if unity or executable in {'msbuild', 'csc', 'mcs'}:
+            if unity and action == 'test' and '-runtests' not in {arg.lower() for arg in command[1:]}:
+                raise ValueError('Unity 테스트 기록에는 -runTests가 필요합니다.')
+            if not unity and action != 'compile':
+                raise ValueError('컴파일러 실행은 테스트 결과로 기록하지 않습니다.')
+            return 'csharp-' + action
+        if kind.startswith('csharp-'):
+            # 다른 언어의 실행기와 임의 셸 명령은 C# 검사로 재분류하지 않는다.
+            if (executable not in {'pwsh', 'powershell'} or len(command) < 4 or
+                    [arg.lower() for arg in command[1:3]] != ['-noprofile', '-file'] or
+                    Path(command[3]).suffix.lower() != '.ps1' or not (Path(root) / command[3]).is_file()):
+                raise ValueError('C# 검사에는 해당 도구나 현재 프로젝트의 PowerShell 검사 스크립트가 필요합니다.')
+    return kind
+
+def auto_kind(command, root='.'):
+    """단독 명령을 인수 단위로 읽고 실행기와 같은 대상 검사를 거친다."""
+    command = re.sub(r'^&\s+', '', command.strip())
+    if not command or any(ch in command for ch in '\n\r;&|<>`$'):
         return None
-    if re.search(r'(?:^|\s)(?:--help|-h|--version|--collect-only|--list-tests|--no-run|--list)(?:\s|$)', command, re.I):
+    try:
+        lexer = shlex.shlex(command, posix=True)
+        lexer.escape = ''  # Windows 경로의 역슬래시는 보존한다.
+        lexer.whitespace_split = True
+        lexer.commenters = ''
+        argv = list(lexer)
+        if not argv:
+            return None
+        executable = Path(argv[0]).name.lower().removesuffix('.exe')
+        args = [arg.lower() for arg in argv[1:]]
+        if executable == 'pwsh' and len(args) == 3 and args[:2] == ['-noprofile', '-file']:
+            return project_script(argv[3], root)
+        if executable == 'git':
+            if len(args) == 4 and argv[1] == '-C' and norm(os.path.join(root, argv[2])) == norm(root):
+                args = args[2:]
+            return 'diff' if args == ['diff', '--check'] else None
+        if executable == 'pytest' or (executable in {'python', 'python3'} and
+                                     args[:2] in (['-m', 'pytest'], ['-m', 'unittest'])):
+            kind = 'test'
+        elif args and args[0] == 'test' and executable in {'dotnet', 'cargo', 'go', 'npm'}:
+            kind = 'test'
+        elif args and (executable, args[0]) in {('dotnet', 'build'), ('cargo', 'check')}:
+            kind = 'compile'
+        else:
+            return None
+        return execution_kind(kind, argv, root)
+    except (OSError, ValueError, RuntimeError):
         return None
-    def pwsh_script(name):
-        name = re.escape(name)
-        return r'^(?:&\s+)?(?:"[^"]*pwsh(?:\.exe)?"|\x27[^\x27]*pwsh(?:\.exe)?\x27|pwsh(?:\.exe)?)\s+-NoProfile\s+-File\s+(?:"[^"]*' + name + r'"|\x27[^\x27]*' + name + r'\x27|\S*' + name + r')\s*$'
-    patterns = (
-        ('diff', r'^git(?:\s+-C\s+(?:"[^"]+"|\S+))?\s+diff\s+--check\s*$'),
-        ('compile', r'^dotnet\s+build(?:\s+[^;&|<>]+)?$'),
-        ('test', r'^(?:dotnet\s+test|pytest|python(?:3)?\s+-m\s+(?:pytest|unittest)|cargo\s+test|go\s+test|npm\s+test)(?:\s+[^;&|<>]+)?$'),
-        ('compile', r'^cargo\s+check(?:\s+[^;&|<>]+)?$'),
-        ('structure', pwsh_script('check-harness.ps1')),
-        ('design', pwsh_script('check-design.ps1')),
-    )
-    return next((kind for kind, pattern in patterns if re.fullmatch(pattern, command, re.I)), None)
 
 def record_check(state, kind, outcome, files, label, started, finished, receipt=None):
     results = state.setdefault('check_results', {})
@@ -267,49 +407,65 @@ def hook(payload):
             refresh(state, snapshot, issues)
         output = {}
         if event == 'PreToolUse':
-            args = tool_input(payload)
-            check_cwd = norm(args.get('workdir') or args.get('cwd') or root)
+            check_cwd = tool_cwd(payload)
             state['pending'][payload.get('tool_use_id', 'latest')] = {'files': fingerprints(state), 'started': time.time(), 'cwd': check_cwd}
             if fresh:
                 token = state_path.stem + ':' + state['run_id']
-                output = {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': '개인 검증 훅이 변경 추적을 시작했습니다. 부모 검증 토큰: ' + token + '. 위임 검사에는 check.py --parent-token <이 토큰> --kind <종류> -- <실제 명령>을 전달하고 완료 후 verification.py import-check --parent-token <토큰> --receipt <영수증 ID>로 승계하세요. 일반 검증은 check.py --kind structure|design|compile|test|unity|review -- <실제 명령>으로 기록합니다. 사용 안내: ' + GUIDE + '. 훅은 검사를 자동 실행하지 않습니다.'}}
+                output = {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': '개인 검증 훅이 변경 추적을 시작했습니다. 부모 검증 토큰: ' + token + '. 위임 검사에는 check.py --parent-token <이 토큰> --kind <종류> -- <실제 명령>을 전달하고 완료 후 verification.py import-check --parent-token <토큰> --receipt <영수증 ID>로 승계하세요. 일반 검증은 check.py --kind structure|design|compile|test|csharp-compile|csharp-test|unity|review -- <실제 명령>으로 기록합니다. 사용 안내: ' + GUIDE + '. 훅은 검사를 자동 실행하지 않습니다.'}}
         elif event == 'PostToolUse':
             pending = state['pending'].pop(payload.get('tool_use_id', 'latest'), None)
             response = payload.get('tool_response')
             command = str(tool_input(payload).get('command', tool_input(payload).get('cmd', '')))
-            kind = auto_kind(command) if payload.get('tool_name') in {'Bash', 'exec_command'} else None
+            # 다른 작업 폴더에서도 영수증의 cwd와 실행 cwd는 서로 일치할 수 있다.
+            if not pending or pending['cwd'] != root or tool_cwd(payload) != root:
+                atomic_json(state_path, state)
+                return {}
+            kind = auto_kind(command, root) if payload.get('tool_name') in {'Bash', 'exec_command', 'PowerShell'} else None
             outcome, label = None, ''
-            if kind and pending and exit_code(response) is not None:
+            if kind and exit_code(response) is not None:
+                if kind == 'structure':
+                    kind = 'harness'
                 outcome = 'pass' if exit_code(response) == 0 else 'fail'
                 label = 'completed ' + kind + ' command'
             # Runner receipts are local execution records, not model-written "pass" text.
             for receipt_id in re.findall(r'CODEX_VERIFICATION_RECEIPT=([a-f0-9]{32})', response_text(response)):
                 receipt_path = STORE / 'receipts' / (receipt_id + '.json')
-                if not receipt_path.exists() or not pending:
+                if not receipt_path.exists():
                     continue
                 receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
-                if not receipt.get('parent_token') and receipt['cwd'] == pending['cwd'] and pending['started'] <= receipt['started'] <= time.time():
+                if (not receipt.get('parent_token') and receipt['cwd'] == root and
+                        pending['started'] <= receipt['started'] <= receipt.get('finished', 0) <= time.time()):
                     kind, outcome, label = receipt['kind'], receipt['outcome'], receipt['label']
                     break
-            if kind and outcome and pending:
-                cat = KIND_CATEGORY[kind]
-                now = fingerprints(state, cat if cat != 'diff' else None)
-                before = {p: h for p, h in pending['files'].items() if cat == 'diff' or category(p) == cat}
+            if kind and outcome:
+                now = fingerprints(state, kind)
+                before = {p: h for p, h in pending['files'].items() if in_scope(p, root, kind)}
                 # If a check generates or changes relevant files, its previous state isn't verified.
                 stable = before == now
                 result = outcome if stable else 'stale'
-                recorded = record_check(state, kind, result, now if stable else before, label, pending['started'], time.time())
-                output = {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': f'검증 기록: {kind} / {result if recorded else "older result ignored"}. 검사 실행 중 관련 파일이 달라지면 통과 기록은 무효입니다.'}}
+                if not before and not now:
+                    message = f'검증 훅: {kind} 검사 범위에 변경 파일이 없어 기록을 생략했습니다.'
+                else:
+                    recorded = record_check(state, kind, result, now if stable else before, label, pending['started'], time.time())
+                    message = f'검증 기록: {kind} / {result if recorded else "older result ignored"}. 검사 실행 중 관련 파일이 달라지면 통과 기록은 무효입니다.'
+                output = {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': message}}
         else:
             files = fingerprints(state)
             missing = []
-            for cat in sorted({category(p) for p in files}):
-                needed = {p: h for p, h in files.items() if category(p) == cat}
+            for cat in sorted({category(p, root) for p in files}):
+                needed = {p: h for p, h in files.items() if category(p, root) == cat}
                 check = state['checks'].get(cat, {})
-                if check.get('outcome') != 'pass' or check.get('files') != needed:
-                    missing.append(cat + ':' + check.get('outcome', 'missing'))
-                for kind, result in state.get('check_results', {}).items():
-                    if KIND_CATEGORY[kind] == cat and result['files'] == needed and result['outcome'] != 'pass':
+                results = {k: r for k, r in state.get('check_results', {}).items() if KIND_CATEGORY[k] == cat}
+                # 좁은 하네스 검사를 나중에 실행해도 전체 문서 검사 근거는 유지한다.
+                covered = any(r['outcome'] == 'pass' and r['files'] == needed for r in results.values())
+                if check.get('outcome') != 'pass' or (check.get('files') != needed and not covered):
+                    status = check.get('outcome', 'missing')
+                    missing.append(cat + ':' + ('stale' if status == 'pass' else status))
+                for kind, result in results.items():
+                    if result['outcome'] == 'pass':
+                        continue
+                    scope = {p: h for p, h in needed.items() if in_scope(p, root, kind)}
+                    if scope and result['files'] == scope:
                         note = cat + ':' + kind + ':' + result['outcome']
                         if note not in missing:
                             missing.append(note)
@@ -353,8 +509,7 @@ def parent_fingerprints(token, kind):
     path = parent_path(token)
     with lock(path.with_suffix('.lock')):
         state = read_parent(path, token)
-        cat = KIND_CATEGORY[kind]
-        return fingerprints(state, None if cat == 'diff' else cat)
+        return fingerprints(state, kind)
 
 def import_check(argv):
     parser = argparse.ArgumentParser(description='Import a completed delegated check into its still-active parent task.')
@@ -377,8 +532,7 @@ def import_check(argv):
             raise ValueError('successful process exit is missing')
         with lock(path.with_suffix('.lock')):
             state = read_parent(path, args.parent_token)
-            cat = KIND_CATEGORY[kind]
-            now = fingerprints(state, None if cat == 'diff' else cat)
+            now = fingerprints(state, kind)
             if not now or receipt.get('before') != receipt.get('after') or receipt.get('after') != now:
                 raise ValueError('check scope or final file hashes changed')
             if not record_check(state, kind, receipt['outcome'], now, receipt['label'], receipt['started'], receipt['finished'], args.receipt):
@@ -392,7 +546,7 @@ def import_check(argv):
 
 def run_check(argv):
     parser = argparse.ArgumentParser(description='Execute an explicitly chosen check and emit an execution receipt.')
-    parser.add_argument('--kind', required=True, choices=KIND_CATEGORY)
+    parser.add_argument('--kind', required=True, choices=[kind for kind in KIND_CATEGORY if kind != 'harness'])
     parser.add_argument('--label', default='')
     parser.add_argument('--unavailable', metavar='REASON')
     parser.add_argument('--parent-token', help='Exact token emitted by the parent PreToolUse hook; execute from the parent cwd.')
@@ -403,10 +557,14 @@ def run_check(argv):
         parser.error('--unavailable does not execute a command')
     if not command and not args.unavailable:
         parser.error('provide -- <command> or --unavailable <reason>')
-    receipt = {'kind': args.kind, 'started': time.time(), 'cwd': norm(os.getcwd()), 'label': args.label or (Path(command[0]).name if command else args.unavailable)}
+    try:
+        kind = execution_kind(args.kind, command, os.getcwd())
+    except (ValueError, OSError, RuntimeError) as error:
+        parser.error(str(error))
+    receipt = {'kind': kind, 'started': time.time(), 'cwd': norm(os.getcwd()), 'label': args.label or (Path(command[0]).name if command else args.unavailable)}
     if args.parent_token:
         try:
-            receipt['before'] = parent_fingerprints(args.parent_token, args.kind)
+            receipt['before'] = parent_fingerprints(args.parent_token, kind)
         except (OSError, ValueError, KeyError) as error:
             print('Delegated check rejected before execution: ' + str(error), file=sys.stderr)
             return 2
@@ -423,7 +581,7 @@ def run_check(argv):
     receipt['finished'] = time.time()
     if args.parent_token:
         try:
-            receipt['after'] = parent_fingerprints(args.parent_token, args.kind)
+            receipt['after'] = parent_fingerprints(args.parent_token, kind)
         except (OSError, ValueError, KeyError) as error:
             receipt['after'] = None
             receipt['tracking_error'] = str(error)[:300]

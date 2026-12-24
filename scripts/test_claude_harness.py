@@ -52,9 +52,26 @@ class ClaudeHarnessTests(unittest.TestCase):
             self.assertIn(f'name: {name}\n', instructions)
             for tool in ('Write', 'Edit', 'Agent'):
                 self.assertRegex(instructions, rf'(?m)^disallowedTools:.*\b{tool}\b')
+        for name in ('game_design_producer', 'game_art_producer', 'unity_developer'):
+            source = (self.root/'.codex/agents'/f'{name}.toml').read_text(encoding='utf-8')
+            self.assertIn('sandbox_mode = "workspace-write"', source)
+            self.assertRegex(source, r'(?m)^\[agents\]\s+enabled = false$')
+            generated = (self.root/'.claude/agents'/f'{name}.md').read_text(encoding='utf-8')
+            self.assertRegex(generated, r'(?m)^disallowedTools: Agent$')
         for role in (self.root/'.claude/agents').glob('*.md'):
             self.assertIn('model: inherit', role.read_text(encoding='utf-8'))
             self.assertRegex(role.read_text(encoding='utf-8'), r'disallowedTools:.*\bAgent\b')
+
+    def test_structural_check_rejects_role_privilege_drift(self):
+        source = self.root/'.codex/agents/game_design_lead.toml'
+        source.write_text(source.read_text(encoding='utf-8').replace('read-only', 'workspace-write'), encoding='utf-8')
+        generated = self.root/'.claude/agents/unity_developer.md'
+        generated.write_text(generated.read_text(encoding='utf-8').replace('disallowedTools: Agent', 'disallowedTools: Edit, Agent'), encoding='utf-8')
+        result = subprocess.run([self.pwsh, '-NoProfile', '-File', str(self.root/'scripts/ai/check-harness.ps1')],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(1, result.returncode, result.stdout+result.stderr)
+        self.assertIn('game_design_lead.toml', result.stdout)
+        self.assertIn('unity_developer.md', result.stdout)
 
     def test_source_update_regenerates_and_preserves_user_settings(self):
         source = self.root/'.agents/skills/bug-fix/SKILL.md'

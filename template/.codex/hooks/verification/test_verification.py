@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,13 +53,19 @@ class VerificationTests(unittest.TestCase):
         self.post(id_, patch, {'output': 'Success'}, 'apply_patch')
         return path
 
-    def check(self, kind='structure', code=0, mutate=None):
+    def check(self, kind='structure', code=0, mutate=None, cwd=None, args=None):
         command = 'python check.py --kind ' + kind
-        id_ = self.pre(command)
+        workdir = str(cwd or self.root)
+        id_ = self.pre(command, workdir=workdir)
         if mutate:
             mutate()
-        process = subprocess.run([sys.executable, str(SCRIPT), 'check', '--kind', kind, '--', sys.executable, '-c', 'raise SystemExit(' + str(code) + ')'], cwd=self.root, env=self.env, capture_output=True, text=True)
-        return self.post(id_, command, {'exit_code': process.returncode, 'output': process.stdout})
+        args = args or [sys.executable, '-c', 'raise SystemExit(' + str(code) + ')']
+        process = subprocess.run([sys.executable, str(SCRIPT), 'check', '--kind', kind, '--', *args], cwd=workdir, env=self.env, capture_output=True, text=True)
+        return self.post(id_, command, {'exit_code': process.returncode, 'output': process.stdout}, workdir=workdir)
+
+    def auto(self, command, **args):
+        id_ = self.pre(command, 'exec_command', **args)
+        return self.post(id_, command, tool='exec_command', **args)
 
     def state(self):
         path = v.session_state_path(v.norm(self.root), 'session-1', self.turn)
@@ -116,6 +123,227 @@ class VerificationTests(unittest.TestCase):
         self.assertIsNone(v.auto_kind('pwsh -NoProfile -File scripts/ai/check-design.ps1 | Out-Null'))
         self.assertEqual('design', v.category(str(self.root / 'docs' / 'design' / 'README.md')))
         self.assertEqual('structure', v.category(str(self.root / 'docs' / 'ai' / 'PROJECT.md')))
+
+    def test_auto_and_receipt_must_run_in_event_root(self):
+        self.edit('docs/ai/guide.md')
+        other = self.base / 'Another Project'
+        other.mkdir()
+        command = 'pwsh -NoProfile -File scripts/ai/check-harness.ps1'
+        self.auto(command, workdir=str(other))
+        self.auto(command, cwd='../Another Project')
+        self.check(cwd=other)
+        self.assertNotIn('structure', self.state()['checks'])
+        self.assertIn('structure:missing', self.call('Stop')['reason'])
+        self.auto(command, workdir='.')
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_auto_requires_project_checker_path(self):
+        self.edit('docs/ai/guide.md')
+        self.edit('docs/design/systems/rules.md')
+        for name in ('harness', 'design'):
+            script = 'scripts/ai/check-' + name + '.ps1'
+            for path in ('../other/' + script, str(self.base / 'Other Project' / script), 'tools/' + script):
+                self.auto('pwsh -NoProfile -File "' + path + '"')
+        self.assertEqual({}, self.state()['checks'])
+        self.auto('pwsh -NoProfile -File ./scripts/ai/check-harness.ps1')
+        self.auto("& 'C:/Program Files/PowerShell/7/pwsh.exe' -NoProfile -File '" + str(self.root / 'scripts/ai/check-design.ps1') + "'")
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_wrapped_checker_cannot_target_other_project(self):
+        self.edit('docs/ai/guide.md')
+        for kind, name in [('structure', 'harness'), ('design', 'design')]:
+            script = 'scripts/ai/check-' + name + '.ps1'
+            for args in (['../other/' + script], [script, '-ProjectRoot', '..']):
+                process, receipt = self.delegated(kind, command=['pwsh', '-NoProfile', '-File', *args])
+                self.assertEqual(2, process.returncode, process.stderr)
+                self.assertIsNone(receipt)
+
+    def test_harness_excludes_unchecked_documents(self):
+        self.edit('docs/ai/guide.md')
+        path = self.edit('Source/Characters/Design/Selections.md')
+        self.auto('pwsh -NoProfile -File scripts/ai/check-harness.ps1')
+        self.assertNotIn(v.norm(path), self.state()['checks']['structure']['files'])
+        self.assertIn('structure:', self.call('Stop')['reason'])
+        self.check('structure')
+        self.auto('pwsh -NoProfile -File scripts/ai/check-harness.ps1')
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_narrow_harness_failure_survives_broader_document_check(self):
+        self.edit('docs/ai/guide.md')
+        self.edit('Source/Design/Selections.md')
+        command = 'pwsh -NoProfile -File scripts/ai/check-harness.ps1'
+        self.post(self.pre(command), command, {'exit_code': 1})
+        self.check('structure')
+        self.assertIn('structure:harness:fail', self.call('Stop')['reason'])
+        self.auto(command)
+        self.assertEqual({}, self.call('Stop'))
+
+    @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell 7 필요')
+    def test_wrapped_harness_does_not_verify_other_documents(self):
+        script = self.root / 'scripts/ai/check-harness.ps1'
+        script.parent.mkdir(parents=True)
+        script.write_text('exit 0')
+        self.edit('Source/Design/Selections.md')
+        self.check('structure', args=['pwsh', '-NoProfile', '-File', str(script)])
+        self.assertNotIn('structure', self.state()['checks'])
+        process, receipt = self.delegated('structure', command=['pwsh', '-NoProfile', '-File', str(script)])
+        self.assertEqual(0, process.returncode, process.stderr)
+        self.assertEqual(2, self.import_receipt(receipt).returncode)
+        self.assertIn('structure:missing', self.call('Stop')['reason'])
+
+    def test_renamed_document_tree_does_not_count_as_root_design(self):
+        self.edit('Archive/docs/design/README.md')
+        self.auto('pwsh -NoProfile -File scripts/ai/check-design.ps1')
+        self.assertIn('structure:missing', self.call('Stop')['reason'])
+
+    def test_script_checks_cannot_cover_csharp(self):
+        self.edit('Assets/Code.cs')
+        self.edit('tools/check.py')
+        for command in ('pytest', 'python -m unittest', 'npm test', 'go test', 'cargo check'):
+            self.auto(command)
+        self.check('test')
+        _, receipt = self.delegated('test')
+        self.assertEqual(0, self.import_receipt(receipt).returncode)
+        self.assertIn('code:missing', self.call('Stop')['reason'])
+        self.auto('dotnet build')
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_script_and_csharp_test_failures_are_independent(self):
+        self.edit('Assets/Code.cs')
+        self.edit('tools/check.py')
+        command = 'dotnet test'
+        self.post(self.pre(command), command, {'exit_code': 3})
+        self.auto('dotnet build')
+        self.auto('pytest')
+        self.assertIn('test:fail', self.call('Stop')['reason'])
+        self.auto('dotnet test')
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_unity_compile_inputs_invalidate_code_evidence(self):
+        for index, name in enumerate(('Assets/Logic.asmdef', 'Assets/Tests.asmref', 'Packages/manifest.json', 'Packages/packages-lock.json')):
+            with self.subTest(path=name):
+                self.turn = 'compile-' + str(index)
+                self.edit('Assets/Code.cs', 'v' + str(index))
+                self.auto('dotnet build')
+                self.edit(name)
+                self.check('structure')
+                self.auto('python -m pytest')
+                self.assertEqual('block', self.call('Stop')['decision'])
+                self.auto('dotnet build')
+                self.assertEqual({}, self.call('Stop'))
+
+    @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell 7 필요')
+    def test_delegated_csharp_check_ignores_script_edits_but_not_assembly_edits(self):
+        # 독립 실행기의 종료 코드로 승계 범위만 검사한다. 실제 C# 컴파일은 실행하지 않는다.
+        wrapper = self.root / 'check-csharp.ps1'
+        wrapper.write_text('exit 0')
+        self.edit('Assets/Code.cs')
+        process, receipt = self.delegated('csharp-compile', command=['pwsh', '-NoProfile', '-File', str(wrapper)])
+        self.assertEqual(0, process.returncode, process.stderr)
+        self.edit('Tools/check.py')
+        self.assertEqual(0, self.import_receipt(receipt).returncode)
+        self.edit('Assets/Logic.asmdef')
+        self.assertEqual(2, self.import_receipt(receipt).returncode)
+        self.assertEqual('block', self.call('Stop')['decision'])
+
+    def test_auto_checks_reject_external_targets_and_non_checks(self):
+        self.edit('Assets/Code.cs')
+        self.edit('tools/check.py')
+        other = self.base / 'Other Project'
+        for command in (
+            'dotnet test C:/Other/Other.csproj', 'pytest C:/Other/tests',
+            r'dotnet build ..\Other\Other.slnx', 'python -m unittest discover -s ../other',
+            'dotnet test --project="' + str(other / 'Other.csproj') + '"',
+            "dotnet test --solution '../Other Project/A.sln'", 'dotnet build --project=../x.csproj',
+            r'pytest --rootdir=..\Other', 'pytest "' + str(other) + '"',
+            'cargo test --manifest-path ../other/Cargo.toml', 'npm test --prefix=../other',
+            'go test ../other/...', 'dotnet test --help', 'python -m pytest "--collect-only"', 'pytest --co',
+            'dotnet test --project=Logic.fsproj', 'dotnet build Another.vbproj',
+            'dotnet build -?', 'dotnet test @args.rsp', 'pytest "$OTHER/tests"',
+            'dotnet test --project ../other.csproj --filter "Name=X"',
+        ):
+            with self.subTest(command=command):
+                self.auto(command)
+                self.assertEqual({}, self.state()['checks'])
+        self.auto('dotnet test --project="' + str(self.root / 'Local App' / 'Tests.csproj') + '" -c Debug')
+        self.auto('pytest --rootdir=. "local tests" -q')
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_direct_and_delegated_kind_reject_other_languages_and_help(self):
+        self.edit('Assets/Code.cs')
+        self.edit('tools/check.py')
+        for kind, command in (
+            ('csharp-test', [sys.executable, '-m', 'unittest']),
+            ('test', [sys.executable, '-m', 'unittest', '--help']),
+            ('test', [sys.executable, '-m', 'unittest', 'discover', '-s', '../other']),
+        ):
+            self.check(kind, args=command)
+            self.assertEqual({}, self.state()['checks'])
+            process, receipt = self.delegated(kind, command=command)
+            self.assertEqual(2, process.returncode, process.stderr)
+            self.assertIsNone(receipt)
+        self.assertFalse(list((self.store / 'receipts').glob('*.json')))
+        self.assertEqual('block', self.call('Stop')['decision'])
+
+    def test_explicit_command_scope(self):
+        for kind, command in (
+            ('csharp-test', ['python', '-m', 'pytest']),
+            ('csharp-test', ['npm', 'test']),
+            ('csharp-compile', ['cargo', 'check']),
+            ('csharp-test', ['dotnet', 'build']),
+            ('test', ['dotnet', 'test', '--list-tests']),
+            ('compile', ['dotnet', 'build', '--help']),
+            ('compile', ['dotnet', '--info']),
+            ('test', ['dotnet', 'test', '--project', '../Elsewhere/Other.csproj']),
+            ('test', ['dotnet', 'test', '--project=C:/Other/Other.csproj']),
+            ('test', ['pytest', str(self.base / 'Other tests')]),
+            ('test', ['python', '-m', 'pytest', '--rootdir=../x']),
+            ('test', ['Unity.exe', '-runTests', '-projectPath', '../other']),
+            ('test', ['Unity.exe', '-batchmode', '-quit', '-projectPath', '.']),
+            ('csharp-test', ['Unity.exe', '-batchmode', '-quit', '-projectPath', '.']),
+            ('unity', ['Unity', '-projectPath=' + str(self.base / 'Other Project')]),
+            ('compile', ['Unity', '-projectPath', 'NestedProject']),
+            ('compile', ['Unity', '-batchmode', '-quit']),
+        ):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                v.execution_kind(kind, command, self.root)
+        self.assertEqual('csharp-compile', v.execution_kind('compile', ['dotnet', 'build', './Tests/App.slnx'], self.root))
+        self.assertEqual('csharp-test', v.execution_kind('test', ['Unity.exe', '-projectPath', str(self.root), '-runTests'], self.root))
+        self.assertEqual('csharp-test', v.execution_kind('csharp-test', ['Unity.exe', '-batchmode', '-projectPath', '.', '-runTests'], self.root))
+        self.assertEqual('test', v.execution_kind('test', [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], self.root))
+
+    def test_powershell_requires_real_completion_and_local_scope(self):
+        config = json.loads((SCRIPT.parents[2] / 'hooks.json').read_text(encoding='utf-8'))
+        for event in ('PreToolUse', 'PostToolUse'):
+            self.assertTrue(any(re.fullmatch(group.get('matcher', '.*'), 'PowerShell') and
+                                any('verification/launch.ps1' in hook.get('commandWindows', '') for hook in group['hooks'])
+                                for group in config['hooks'][event]))
+        self.edit('Code.slnx')
+        self.edit('tools/check.cjs')
+        self.edit('tools/check.mjs')
+        for command, response in (('dotnet test', {'output': 'ready'}), ('pytest ../other', {'exit_code': 0})):
+            self.post(self.pre(command, 'PowerShell'), command, response, tool='PowerShell')
+        self.assertEqual({}, self.state()['checks'])
+        for command in ('dotnet build Code.slnx', 'npm test'):
+            self.post(self.pre(command, 'PowerShell'), command, tool='PowerShell')
+        self.assertEqual({'code', 'csharp-code'}, set(self.state()['checks']))
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_harness_covers_only_checked_role_files(self):
+        roles = ('game_design_lead', 'game_art_lead', 'unity_development_lead', 'unity_explorer',
+                 'unity_docs_researcher', 'unity_reviewer', 'game_design_producer', 'game_art_producer',
+                 'unity_developer', 'unity_validator')
+        command = 'pwsh -NoProfile -File scripts/ai/check-harness.ps1'
+        for role in roles:
+            self.edit('.codex/agents/' + role + '.toml')
+        self.auto(command)
+        self.assertEqual({}, self.state()['checks'])
+        self.edit('.codex/agents/STUDIO_WORKFLOW.md')
+        self.auto(command)
+        self.assertEqual(len(roles) + 1, len(self.state()['checks']['structure']['files']))
+        self.edit('.codex/agents/personal.toml')
+        self.auto(command)
+        self.assertIn('structure:', self.call('Stop')['reason'])
 
     def test_failed_check_not_pass(self):
         self.edit()
