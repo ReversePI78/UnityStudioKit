@@ -91,7 +91,8 @@ class ManagementTests(unittest.TestCase):
     def test_origin_maintenance_and_optional_skills_are_publishable_but_not_installed(self):
         for rel in ('.codex/config.toml', '.codex/agents/harness_reviewer.toml',
                     '.claude/agents/harness_reviewer.md', 'docs/harness-maintenance.md',
-                    'optional/skills/game-design/SKILL.md'):
+                    'optional/skills/game-design/SKILL.md', 'optional/skills/skill-test/cases.json',
+                    'optional/skills/skill-test/core.json'):
             self.assertTrue(m.publish_path(rel), rel)
         inventory = h.inventory()
         self.assertNotIn('.codex/agents/harness_reviewer.toml', inventory)
@@ -100,6 +101,7 @@ class ManagementTests(unittest.TestCase):
         self.assertFalse(m.publish_path('template/.codex/agents/harness_reviewer.toml'))
         self.assertFalse(m.publish_path('template/.claude/agents/harness_reviewer.md'))
         self.assertFalse(m.publish_path('optional/skills/game-design/.env'))
+        self.assertFalse(m.publish_path('optional/skills/game-design/settings.json'))
         config = self.package/'.codex/config.toml'
         with config.open('a', encoding='utf-8') as config_file:
             config_file.write('\n[mcp_servers.private]\ncommand = "fixture"\n')

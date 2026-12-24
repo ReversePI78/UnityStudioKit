@@ -46,6 +46,12 @@ class ClaudeHarnessTests(unittest.TestCase):
     def test_distributed_generated_files_are_current(self):
         result = self.sync('-Check')
         self.assertEqual(0, result.returncode, result.stdout+result.stderr)
+        for name in ('game_design_lead', 'game_art_lead', 'unity_development_lead'):
+            self.assertTrue((self.root/'.codex/agents'/f'{name}.toml').is_file(), name)
+            instructions = (self.root/'.claude/agents'/f'{name}.md').read_text(encoding='utf-8')
+            self.assertIn(f'name: {name}\n', instructions)
+            for tool in ('Write', 'Edit', 'Agent'):
+                self.assertRegex(instructions, rf'(?m)^disallowedTools:.*\b{tool}\b')
         for role in (self.root/'.claude/agents').glob('*.md'):
             self.assertIn('model: inherit', role.read_text(encoding='utf-8'))
             self.assertRegex(role.read_text(encoding='utf-8'), r'disallowedTools:.*\bAgent\b')

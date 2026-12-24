@@ -536,6 +536,8 @@ def publish_path(rel):
             and agents.get('max_concurrent_threads_per_session', 2) > 0
         )
     if rel.startswith('optional/skills/'):
+        if rel in {'optional/skills/skill-test/cases.json', 'optional/skills/skill-test/core.json'}:
+            return True
         return len(Path(rel).parts) >= 4 and Path(rel).suffix.casefold() in {'.md', '.py', '.yaml'}
     return rel in {
         'README.md', 'VERSION', '.gitignore', '.gitattributes', CONFIG, 'AGENTS.md', 'CLAUDE.md',

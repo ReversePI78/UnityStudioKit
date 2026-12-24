@@ -1,0 +1,4 @@
+interface:
+  display_name: "기획 변경 영향 분석"
+  short_description: "규칙이나 수치 변경이 기획과 구현에 미치는 영향을 추적합니다"
+  default_prompt: "$design-impact 스킬로 요청한 범위를 검토하고 근거와 한계를 알려줘."

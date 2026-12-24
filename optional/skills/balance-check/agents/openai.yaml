@@ -1,0 +1,4 @@
+interface:
+  display_name: "게임 밸런스 분석"
+  short_description: "게임 규칙과 수치에서 특정 전략의 편중과 경계값을 분석합니다"
+  default_prompt: "$balance-check 스킬로 요청한 범위를 검토하고 근거와 한계를 알려줘."

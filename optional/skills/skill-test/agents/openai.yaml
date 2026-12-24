@@ -1,0 +1,4 @@
+interface:
+  display_name: "스킬 품질 검사"
+  short_description: "스킬별 테스트 사례와 실제 응답을 대조해 행동 회귀를 찾습니다"
+  default_prompt: "$skill-test 스킬로 요청한 범위를 검토하고 근거와 한계를 알려줘."

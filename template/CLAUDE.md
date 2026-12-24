@@ -20,8 +20,8 @@
 
 ## Claude에서의 차이
 
-- 역할 위임: `AGENTS.md`의 unity_explorer·unity_docs_researcher·unity_reviewer·unity_validator는 같은 이름의 서브에이전트로 호출한다. 동시 2개 제한은 지침으로 지킨다. 역할에는 Agent 도구가 차단되어 추가 위임이 없다.
-- 조사·문서·리뷰의 쓰기 도구 차단은 Bash·PowerShell·MCP 쓰기까지 막는 파일 샌드박스가 아니다. 이 도구들도 읽기 전용 지침으로 제한한다.
+- 역할 위임은 [협업 기준](.codex/agents/STUDIO_WORKFLOW.md)과 [역할 목록](.codex/agents/README.md)을 따른다. 리드와 기존 보조 역할은 Codex 원본과 같은 이름으로 호출하며, 합계 동시 2개 제한과 추가 위임 금지를 적용한다.
+- 읽기 전용 리드·조사·문서·리뷰의 쓰기 도구 차단은 Bash·PowerShell·MCP 쓰기까지 막는 파일 샌드박스가 아니다. 이 도구들도 읽기 전용 지침으로 제한한다.
 - 도구 이름: Codex의 apply_patch는 Edit/Write, exec_command는 Bash 또는 PowerShell에 해당한다.
 - 검증 기록: Claude의 도구 결과에는 종료 코드가 전달되지 않을 수 있으므로 자동 인식에 의존하지 않는다. 기록할 검사는 Bash 도구에서 `check.py`로 감싸 실행한다. PowerShell 도구로 실행한 검사는 자동 인식되지 않는다.
 
