@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
+from xml.etree import ElementTree
 
 STORE = Path(os.environ.get('CODEX_VERIFICATION_STATE', str(Path(tempfile.gettempdir()) / 'CodexVerificationHooks-v1')))
 SKIP = {'.git', 'Library', 'Temp', 'Logs', 'obj', 'bin', 'node_modules', '.venv', 'venv', '__pycache__', '.cache'}
@@ -227,6 +228,19 @@ def refresh(state, snapshot, issues):
 def response_text(response):
     return response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
 
+def console_output(response):
+    if isinstance(response, str):
+        try:
+            response_json = json.loads(response)
+        except ValueError:
+            return response
+        return console_output(response_json) if isinstance(response_json, dict) else response
+    if not isinstance(response, dict):
+        return ''
+    output = [response.get(key) for key in ('output', 'stdout', 'stderr', 'text')]
+    output.extend(console_output(block) for block in (response.get('content') or ()))
+    return '\n'.join(value for value in output if isinstance(value, str))
+
 def exit_code(response):
     if isinstance(response, dict):
         value = response.get('exit_code')
@@ -291,6 +305,15 @@ def validate_arguments(args, root, unity):
     if unity and not project_target:
         raise ValueError('Unity 검사에는 현재 루트를 가리키는 -projectPath가 필요합니다.')
 
+def has_vstest_target(arguments):
+    for index, arg in enumerate(arguments):
+        option = re.fullmatch(r'(?:-{1,2}|/)(?:t|target)(?:[:=](.*))?', arg, re.I)
+        if option:
+            value = option[1] or (arguments[index + 1] if index + 1 < len(arguments) else '')
+            if any(target.strip().lower() == 'vstest' for target in re.split('[;,]', value)):
+                return True
+    return False
+
 def execution_kind(kind, command, root):
     """명시한 검사도 알려진 실행 파일과 스크립트의 범위를 따른다."""
     if not command:
@@ -311,6 +334,8 @@ def execution_kind(kind, command, root):
         return 'harness' if kind == 'structure' else kind
     if kind in {'compile', 'test', 'csharp-compile', 'csharp-test'}:
         action = kind.removeprefix('csharp-')
+        if action == 'compile' and executable in {'dotnet', 'msbuild'} and has_vstest_target(command[1:]):
+            raise ValueError('MSBuild VSTest 타깃은 C# 컴파일 검사로 기록할 수 없습니다.')
         if executable in {'dotnet', 'msbuild'} and any(
                 Path(arg).suffix.lower() in {'.fsproj', '.vbproj', '.vcxproj'} for arg in command[1:]):
             raise ValueError('다른 언어의 프로젝트는 C# 검사로 기록할 수 없습니다.')
@@ -320,8 +345,10 @@ def execution_kind(kind, command, root):
                 raise ValueError('dotnet 명령과 검사 종류가 일치하지 않습니다.')
             return 'csharp-' + action
         if unity or executable in {'msbuild', 'csc', 'mcs'}:
-            if unity and action == 'test' and '-runtests' not in {arg.lower() for arg in command[1:]}:
-                raise ValueError('Unity 테스트 기록에는 -runTests가 필요합니다.')
+            if unity:
+                runs_tests = '-runtests' in {arg.lower() for arg in command[1:]}
+                if runs_tests != (action == 'test'):
+                    raise ValueError('Unity -runTests 실행과 검사 종류가 일치해야 합니다.')
             if not unity and action != 'compile':
                 raise ValueError('컴파일러 실행은 테스트 결과로 기록하지 않습니다.')
             return 'csharp-' + action
@@ -333,7 +360,7 @@ def execution_kind(kind, command, root):
                 raise ValueError('C# 검사에는 해당 도구나 현재 프로젝트의 PowerShell 검사 스크립트가 필요합니다.')
     return kind
 
-def auto_kind(command, root='.'):
+def auto_check(command, root):
     """단독 명령을 인수 단위로 읽고 실행기와 같은 대상 검사를 거친다."""
     command = re.sub(r'^&\s+', '', command.strip())
     if not command or any(ch in command for ch in '\n\r;&|<>`$'):
@@ -349,11 +376,11 @@ def auto_kind(command, root='.'):
         executable = Path(argv[0]).name.lower().removesuffix('.exe')
         args = [arg.lower() for arg in argv[1:]]
         if executable == 'pwsh' and len(args) == 3 and args[:2] == ['-noprofile', '-file']:
-            return project_script(argv[3], root)
+            return project_script(argv[3], root), argv
         if executable == 'git':
             if len(args) == 4 and argv[1] == '-C' and norm(os.path.join(root, argv[2])) == norm(root):
                 args = args[2:]
-            return 'diff' if args == ['diff', '--check'] else None
+            return ('diff', argv) if args == ['diff', '--check'] else None
         if executable == 'pytest' or (executable in {'python', 'python3'} and
                                      args[:2] in (['-m', 'pytest'], ['-m', 'unittest'])):
             kind = 'test'
@@ -363,9 +390,108 @@ def auto_kind(command, root='.'):
             kind = 'compile'
         else:
             return None
-        return execution_kind(kind, argv, root)
+        return execution_kind(kind, argv, root), argv
     except (OSError, ValueError, RuntimeError):
         return None
+
+def auto_kind(command, root='.'):
+    return (auto_check(command, root) or (None, ()))[0]
+
+def dotnet_test_builds_current_source(command):
+    if command[1].lower() != 'test':
+        return False
+    for index, arg in enumerate(command[2:], 2):
+        option, _, value = arg.lower().replace('=', ':', 1).partition(':')
+        if option in {'--no-build', '--test-modules'} or Path(arg).suffix.lower() in {'.dll', '.exe'}:
+            return False
+        if option in {'-p', '/p', '-property', '/property', '--property'}:
+            if not value and index + 1 < len(command):
+                value = command[index + 1].lower()
+            if re.search(r'(?:^|[;,])\s*(?:(?:vstestnobuild|skipcompilerexecution)\s*[:=]\s*true|'
+                         r'buildprojectreferences\s*[:=]\s*false)\s*(?:$|[;,])', value):
+                return False
+    return True
+
+def dotnet_test_has_current_passes(output):
+    # VSTest가 실행한 각 DLL이 같은 명령에서 먼저 빌드된 경로인지 확인한다.
+    built = set()
+    saw_test_run = False
+    test_output = []
+    for line in output.splitlines():
+        built_dll = re.fullmatch(r'[ \t]+[^>]+ -> (.+\.dll)[ \t]*', line, re.I)
+        if built_dll:
+            built.add(norm(built_dll[1]))
+            continue
+        test_run = re.fullmatch(r'[ \t]*(?:Test run for (.+\.dll) \([^()]+\)'
+                                r'|(.+\.dll)\([^()]+\)에 대한 테스트 실행)[ \t]*', line, re.I)
+        if test_run:
+            if norm(test_run[1] or test_run[2]) not in built:
+                return False
+            saw_test_run = True
+        elif saw_test_run:
+            test_output.append(line)
+
+    # VSTest 기본 요약과 상세 요약에서 실제 통과 건수를 확인한다.
+    return bool(re.search(
+        r'^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]*Passed:[ \t]*[1-9]\d*,'
+        r'[ \t]*Skipped:[ \t]*\d+,[ \t]*Total:[ \t]*[1-9]\d*\b'
+        r'|^[ \t]*Test Run Successful\.[ \t]*\r?\n[ \t]*Total tests:[ \t]*[1-9]\d*[ \t]*\r?\n'
+        r'[ \t]*Passed:[ \t]*[1-9]\d*[ \t]*$'
+        r'|^[ \t]*통과!?[ \t]+-[ \t]+실패:[ \t]*0,[ \t]*통과:[ \t]*[1-9]\d*,'
+        r'[ \t]*건너뜀:[ \t]*\d+,[ \t]*전체:[ \t]*[1-9]\d*\b'
+        r'|^[ \t]*테스트를 실행했습니다\.[ \t]*\n[ \t]*총 테스트 수:[ \t]*[1-9]\d*[ \t]*\n'
+        r'[ \t]*통과:[ \t]*[1-9]\d*[ \t]*$', '\n'.join(test_output), re.MULTILINE))
+
+def unity_test_report(command):
+    if Path(command[0]).stem.lower() not in {'unity', 'unity-editor'}:
+        return None
+    paths = []
+    for index, arg in enumerate(command[1:], 1):
+        option, separator, value = arg.partition('=')
+        if option.lower() == '-testresults':
+            value = value if separator else (command[index + 1] if index + 1 < len(command) else '')
+            if value and not value.startswith('-'):
+                paths.append(Path(value))
+    return paths[0] if len(paths) == 1 else None
+
+def report_mtime(path):
+    try:
+        return path.stat().st_mtime_ns if path is not None else None
+    except OSError:
+        return None
+
+def csharp_test_unavailable(command, output='', report=None, previous_mtime=None, started_ns=0):
+    executable = Path(command[0]).stem.lower()
+    if executable == 'dotnet':
+        if not dotnet_test_builds_current_source(command):
+            return '현재 수정본의 빌드를 확인할 수 없는 C# 테스트입니다.'
+        if dotnet_test_has_current_passes(output):
+            return None
+    elif report is not None:
+        mtime = report_mtime(report)
+        if mtime is not None and mtime != previous_mtime and mtime >= started_ns:
+            try:
+                result = ElementTree.parse(report).getroot()
+                if (result.tag == 'test-run' and result.get('result') == 'Passed' and
+                        int(result.get('passed', '0')) > 0 and result.get('failed') == '0'):
+                    return None
+            except (OSError, ElementTree.ParseError, ValueError):
+                pass
+    return '이번 C# 테스트의 빌드와 실제 통과 건수를 확인할 수 없습니다.'
+
+def run_dotnet_test(command):
+    # 기존 실행기처럼 로그를 바로 전달하고, 통과 요약 판정에 사용한다.
+    output = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding='utf-8', errors='replace') as process:
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            output.append(line)
+        return process.wait(), ''.join(output)
+
+def is_legacy_csharp_pass(receipt):
+    return (receipt['kind'] == 'csharp-test' and receipt['outcome'] == 'pass' and
+            receipt.get('csharp_test_verified') is not True)
 
 def record_check(state, kind, outcome, files, label, started, finished, receipt=None):
     results = state.setdefault('check_results', {})
@@ -420,13 +546,18 @@ def hook(payload):
             if not pending or pending['cwd'] != root or tool_cwd(payload) != root:
                 atomic_json(state_path, state)
                 return {}
-            kind = auto_kind(command, root) if payload.get('tool_name') in {'Bash', 'exec_command', 'PowerShell'} else None
+            check = auto_check(command, root) if payload.get('tool_name') in {'Bash', 'exec_command', 'PowerShell'} else None
+            kind, argv = check or (None, ())
             outcome, label = None, ''
             if kind and exit_code(response) is not None:
                 if kind == 'structure':
                     kind = 'harness'
                 outcome = 'pass' if exit_code(response) == 0 else 'fail'
                 label = 'completed ' + kind + ' command'
+                if kind == 'csharp-test' and outcome == 'pass':
+                    reason = csharp_test_unavailable(argv, console_output(response))
+                    if reason:
+                        outcome, label = 'unavailable', reason
             # Runner receipts are local execution records, not model-written "pass" text.
             for receipt_id in re.findall(r'CODEX_VERIFICATION_RECEIPT=([a-f0-9]{32})', response_text(response)):
                 receipt_path = STORE / 'receipts' / (receipt_id + '.json')
@@ -435,6 +566,8 @@ def hook(payload):
                 receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
                 if (not receipt.get('parent_token') and receipt['cwd'] == root and
                         pending['started'] <= receipt['started'] <= receipt.get('finished', 0) <= time.time()):
+                    if is_legacy_csharp_pass(receipt):
+                        continue
                     kind, outcome, label = receipt['kind'], receipt['outcome'], receipt['label']
                     break
             if kind and outcome:
@@ -526,6 +659,8 @@ def import_check(argv):
         kind = receipt['kind']
         if kind not in KIND_CATEGORY or receipt.get('outcome') not in {'pass', 'fail', 'unavailable'}:
             raise ValueError('unsupported check result')
+        if is_legacy_csharp_pass(receipt):
+            raise ValueError('C# 테스트의 실행·빌드 근거가 없는 이전 영수증입니다.')
         if not isinstance(receipt.get('finished'), (int, float)) or not receipt['started'] <= receipt['finished'] <= time.time():
             raise ValueError('check has not completed')
         if receipt['outcome'] == 'pass' and receipt.get('exit_code') != 0:
@@ -570,8 +705,23 @@ def run_check(argv):
             return 2
         receipt['parent_token'] = args.parent_token
     try:
-        code = subprocess.call(command) if command else 0
+        report = unity_test_report(command) if command and kind == 'csharp-test' else None
+        previous_mtime = report_mtime(report)
+        execution_started_ns = time.time_ns()
+        output = ''
+        if kind == 'csharp-test' and command and Path(command[0]).stem.lower() == 'dotnet':
+            code, output = run_dotnet_test(command)
+        else:
+            code = subprocess.call(command) if command else 0
         receipt['outcome'] = 'unavailable' if args.unavailable else ('pass' if code == 0 else 'fail')
+        if kind == 'csharp-test' and receipt['outcome'] == 'pass':
+            reason = csharp_test_unavailable(command, output, report, previous_mtime, execution_started_ns)
+            if reason:
+                receipt['outcome'] = 'unavailable'
+                receipt['label'] = reason
+                print(reason, file=sys.stderr)
+            else:
+                receipt['csharp_test_verified'] = True
     except OSError as error:
         code = 127
         receipt['outcome'] = 'unavailable'
@@ -588,7 +738,7 @@ def run_check(argv):
     receipt_id = uuid.uuid4().hex
     atomic_json(STORE / 'receipts' / (receipt_id + '.json'), receipt)
     print('\nCODEX_VERIFICATION_RECEIPT=' + receipt_id, flush=True)
-    return code
+    return 2 if command and code == 0 and receipt['outcome'] == 'unavailable' else code
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'check':

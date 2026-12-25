@@ -36,8 +36,9 @@ Bash·exec_command·PowerShell에서 완료 종료 코드가 확인된 단독 �
 실행 파일은 프로젝트 밖에 있어도 된다. 검사 인수는 따옴표와 옵션 값을 분리해 대조한다. `../` 또는 절대 경로 등으로 루트 밖을 가리키는 인수, 범위를 확인할 수 없는 변수·응답 파일은 인정하지 않는다. 출력 경로도 이 제한을 받는다. 실행기가 검사 종류나 대상을 거부하면 명령 실행과 영수증 발급 전에 종료 코드 2를 반환한다. 실제 검사가 필요하다면 프로젝트 절차에 따라 직접 실행하고 범위와 결과를 보고한다.
 
 - `dotnet build`와 `dotnet test`는 C# 범위에 기록한다. 실행기의 `--kind compile`과 `--kind test`도 대응하는 dotnet 명령을 직접 실행하면 C# 검사로 기록한다. MSBuild·csc·mcs 직접 실행은 컴파일에만 해당한다. 위 컴파일 입력을 바꾸면 이전 C# 검사 근거도 다시 대조한다.
-- 실행기로 Unity를 직접 사용할 때는 현재 루트의 `-projectPath`를 명시한다. `test`와 `csharp-test`에는 `-runTests`도 필요하다. 에디터 시작·종료만으로 테스트 완료를 인정하지 않는다.
-- 프로젝트 내부 PowerShell 스크립트로 실제 C# 검사를 실행할 때는 `--kind csharp-compile` 또는 `--kind csharp-test`에 `pwsh -NoProfile -File <스크립트 경로>`를 사용한다. Python·npm 등 다른 실행기의 검사는 C# 검사로 기록할 수 없다. 실행 불가 사유는 해당 종류에 `--unavailable`로 남긴다.
+- `dotnet test`의 C# 테스트 통과는 이번 실행의 빌드 출력과 VSTest 테스트 대상이 일치하고, 영어·한국어 요약에서 성공 1건 이상이 확인될 때 기록한다. `--no-build`, `dotnet vstest`, DLL·EXE 및 `--test-modules`로 기존 산출물을 지정한 실행과 명시적으로 컴파일을 생략한 실행은 미검증으로 남긴다. 테스트 0건, 스킵만 한 결과, 빌드 출력이나 요약을 확인할 수 없는 결과도 미검증이다. 판정은 명령 인수와 실행 출력에 근거하며 프로젝트의 사용자 정의 빌드 단계나 환경 설정까지 해석하지 않는다.
+- 실행기로 Unity를 직접 사용하려면 현재 루트의 `-projectPath`를 명시한다. 테스트는 `-runTests`와 `-testResults`를 사용하며, 이번 실행에서 생성·갱신된 NUnit XML에 통과 1건 이상이 있어야 한다. 결과 파일은 추적에서 제외되는 `Temp/` 아래에 둘 수 있다.
+- 프로젝트 내부 PowerShell 컴파일 스크립트는 `--kind csharp-compile`에 `pwsh -NoProfile -File <스크립트 경로>`로 실행할 수 있다. 테스트 래퍼 내부의 빌드와 테스트 건수는 직접 결과를 보고한다. Python·npm 검사는 각 실행기의 테스트 범위로 기록한다. 실행 불가 사유는 해당 검사 종류에 `--unavailable`로 남긴다.
 - `pytest`, `python -m pytest`, `python -m unittest`, `cargo check/test`, `go test`, `npm test`는 C#과 분리해 기록한다. 두 범위를 함께 수정하면 각각 관련 검사가 필요하다. `git diff --check`는 보조 기록이다.
 - `pwsh -NoProfile -File scripts/ai/check-design.ps1`은 기획 문서와 CSV, `pwsh -NoProfile -File scripts/ai/check-harness.ps1`은 하네스 구조 검사로 기록한다. 절대 경로도 현재 프로젝트의 같은 스크립트를 가리켜야 한다. 실행기로 감싼 경우에도 스크립트의 경로와 검사 종류를 대조한다. 이때 `-ProjectRoot`를 지정한다면 현재 루트만 허용한다.
 - 공통 하네스 검사에서 인정하는 파일은 루트의 `AGENTS.md`·`CLAUDE.md`, `docs/ai/`·`.agents/skills/`·`.codex/`·`.claude/` 아래 Markdown, `.claude/settings.local.json`이다. `.codex/agents/STUDIO_WORKFLOW.md`가 있으면 공통 스크립트가 확인하는 역할 10개의 TOML도 인정한다. 사용자 추가 역할은 제외한다. 이 범위 밖의 문서와 설정도 바꿨다면 해당 파일까지 실제로 확인하는 검사를 `--kind structure`로 기록한다.
@@ -51,7 +52,7 @@ $verificationCheck = './.codex/hooks/verification/check.py'
 & $verificationPython $verificationCheck --kind test --label '훅 재현 테스트' -- $verificationPython ./.codex/hooks/verification/test_verification.py
 ```
 
-실행기는 인수 배열 그대로 실제 프로세스를 실행하고 완료 후 종료 코드와 영수증 ID를 출력한다. 0은 pass, 비정상 종료는 fail, 실행 파일 부재/명시적 불가는 unavailable이다. 검사 종류만으로는 빌드 대상, 테스트 필터, 사용자 래퍼 내부 명령과 실제 검사한 파일을 확인할 수 없다. 출력과 실제 실행 범위를 확인한다. 테스트가 실행되지 않은 0을 실제 테스트 성공으로 표현하지 않는다. 단순 출력·파일 읽기·준비 상태를 compile/test로 감싸 기록을 만들지 않는다.
+실행기는 인수 배열 그대로 실제 프로세스를 실행하고 완료 후 영수증 ID를 출력한다. 비정상 종료는 fail, 실행 파일 부재·명시적 불가·C# 테스트 근거 부족은 unavailable로 기록한다. C# 테스트 프로세스가 0을 반환했어도 통과 근거가 부족하면 영수증에 실제 종료 코드 0을 보존하고 실행기는 2를 반환한다. 자동 기록과 직접·위임 영수증에 같은 C# 테스트 기준을 적용한다. 검사 종류는 테스트 필터와 사용자 래퍼 내부의 실행 범위를 보증하지 않으므로 결과와 대상을 함께 확인한다. 단순 출력·파일 읽기·준비 상태를 compile/test로 감싸 기록을 만들지 않는다.
 
 ```powershell
 & $verificationPython $verificationCheck --kind unity --unavailable '현재 세션에 Unity 검증 도구가 없음'

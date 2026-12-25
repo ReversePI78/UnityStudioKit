@@ -1,6 +1,8 @@
 """Behavior tests against real temporary files and process results."""
 import concurrent.futures
+from contextlib import chdir, redirect_stderr, redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 import re
@@ -9,10 +11,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('verification.py')
+TEST_ASSEMBLY = 'C:/Project Space/Tests/bin/Debug/net10.0/Tests.dll'
+VSTEST_BUILD = f'  Tests -> {TEST_ASSEMBLY}'
+VSTEST_RUN = f'Test run for {TEST_ASSEMBLY} (.NETCoreApp,Version=v10.0)'
+VSTEST_SUMMARY = 'Passed!  - Failed: 0, Passed: 2, Skipped: 0, Total: 2, Duration: 4 ms'
+VSTEST_SUCCESS = f'{VSTEST_BUILD}\n{VSTEST_RUN}\n{VSTEST_SUMMARY}'
 spec = importlib.util.spec_from_file_location('verification', SCRIPT)
 v = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(v)
@@ -63,9 +71,20 @@ class VerificationTests(unittest.TestCase):
         process = subprocess.run([sys.executable, str(SCRIPT), 'check', '--kind', kind, '--', *args], cwd=workdir, env=self.env, capture_output=True, text=True)
         return self.post(id_, command, {'exit_code': process.returncode, 'output': process.stdout}, workdir=workdir)
 
-    def auto(self, command, **args):
+    def auto(self, command, response=None, **args):
         id_ = self.pre(command, 'exec_command', **args)
-        return self.post(id_, command, tool='exec_command', **args)
+        return self.post(id_, command, response, tool='exec_command', **args)
+
+    def run_csharp_check(self, command, delegated=False):
+        args = ['--kind', 'csharp-test']
+        if delegated:
+            args.extend(['--parent-token', self.parent_token()])
+        stdout = StringIO()
+        with chdir(self.root), redirect_stdout(stdout), redirect_stderr(StringIO()):
+            code = v.run_check([*args, '--', *command])
+        output = stdout.getvalue()
+        receipt = re.search(r'CODEX_VERIFICATION_RECEIPT=([a-f0-9]{32})', output).group(1)
+        return code, output, receipt
 
     def state(self):
         path = v.session_state_path(v.norm(self.root), 'session-1', self.turn)
@@ -216,8 +235,155 @@ class VerificationTests(unittest.TestCase):
         self.auto('dotnet build')
         self.auto('pytest')
         self.assertIn('test:fail', self.call('Stop')['reason'])
-        self.auto('dotnet test')
+        self.auto('dotnet test', response={'exit_code': 0, 'output': VSTEST_SUCCESS})
         self.assertEqual({}, self.call('Stop'))
+
+    def test_csharp_auto_requires_a_nonzero_completed_test_run(self):
+        self.edit('Assets/Code.cs')
+        for summary in ('', 'Passed: 2', 'No test matches the given testcase filter.',
+                        'Passed!  - Failed: 0, Passed: 0, Skipped: 0, Total: 0',
+                        'Passed!  - Failed: 0, Passed: 0, Skipped: 2, Total: 2'):
+            output = f'{VSTEST_BUILD}\n{VSTEST_RUN}\n{summary}'
+            with self.subTest(output=output):
+                self.auto('dotnet test', response={'exit_code': 0, 'output': output})
+                self.assertEqual('unavailable', self.state()['check_results']['csharp-test']['outcome'])
+        self.assertIn('csharp-code:unavailable', self.call('Stop')['reason'])
+        self.auto('dotnet test', response={
+            'content': [{'type': 'text', 'text': 'Process exited with code 0\n' + VSTEST_SUCCESS + '\n'}]})
+        self.assertEqual('pass', self.state()['check_results']['csharp-test']['outcome'])
+        self.assertEqual({}, self.call('Stop', stop_hook_active=True))
+
+    def test_csharp_auto_does_not_mix_build_output_with_unbuilt_test_assemblies(self):
+        self.edit('Assets/Code.cs')
+        unbuilt_run = VSTEST_RUN.replace('net10.0/Tests.dll', 'net9.0/Tests.dll')
+        for output in (VSTEST_SUMMARY, f'{VSTEST_RUN}\n{VSTEST_SUMMARY}',
+                       f'{VSTEST_BUILD}\n{unbuilt_run}\n{VSTEST_SUMMARY}',
+                       f'{VSTEST_BUILD}\n{VSTEST_RUN}\n{VSTEST_SUMMARY}\n{unbuilt_run}'):
+            with self.subTest(output=output):
+                self.auto('dotnet test', response={'exit_code': 0, 'output': output})
+                self.assertEqual('unavailable', self.state()['check_results']['csharp-test']['outcome'])
+
+    def test_korean_vstest_summary_reports_executed_tests(self):
+        self.edit('Assets/Code.cs')
+        run = f'{TEST_ASSEMBLY}(.NETCoreApp,Version=v10.0)에 대한 테스트 실행'
+        for summary, outcome in (
+            ('통과! - 실패: 0, 통과: 0, 건너뜀: 0, 전체: 0, 기간: 4 ms', 'unavailable'),
+            ('통과! - 실패: 0, 통과: 2, 건너뜀: 0, 전체: 2, 기간: 4 ms', 'pass'),
+            ('테스트를 실행했습니다.\n총 테스트 수: 2\n     통과: 2', 'pass'),
+        ):
+            with self.subTest(summary=summary):
+                self.auto('dotnet test', response={'exit_code': 0, 'output': f'{VSTEST_BUILD}\n{run}\n{summary}'})
+                self.assertEqual(outcome, self.state()['check_results']['csharp-test']['outcome'])
+
+    def test_dotnet_test_pipe_uses_utf8_independent_of_default_encoding(self):
+        expected = '테스트를 실행했습니다.\n'
+        payload = expected.encode('utf-8') + b'\xff'
+        source = f'import sys; sys.stdout.buffer.write({payload!r})'
+        real_popen = v.subprocess.Popen
+        def popen_with_ascii_default(*args, **kwargs):
+            return real_popen(*args, **{'encoding': 'ascii', **kwargs})
+
+        echoed = StringIO()
+        with patch.object(v.subprocess, 'Popen', side_effect=popen_with_ascii_default), redirect_stdout(echoed):
+            code, output = v.run_dotnet_test([sys.executable, '-c', source])
+        self.assertEqual(0, code)
+        self.assertEqual(expected + '\ufffd', output)
+        self.assertEqual(output, echoed.getvalue())
+
+    def test_csharp_auto_rejects_reused_binaries_even_with_passing_tests(self):
+        self.edit('Assets/Code.cs')
+        for command in ('dotnet test --no-build', 'dotnet test bin/Code.Tests.dll',
+                        'dotnet test --test-modules TestRunner',
+                        'dotnet test -p:VSTestNoBuild=True',
+                        'dotnet test -p:SkipCompilerExecution=true',
+                        'dotnet test --property VSTestNoBuild=true',
+                        'dotnet test /p:BuildProjectReferences=false'):
+            with self.subTest(command=command):
+                self.auto(command, response={'exit_code': 0, 'output': VSTEST_SUCCESS})
+                self.assertEqual('unavailable', self.state()['check_results']['csharp-test']['outcome'])
+        self.assertIn('csharp-code:unavailable', self.call('Stop')['reason'])
+
+    def test_msbuild_test_targets_do_not_count_as_compilation(self):
+        self.edit('Assets/Code.cs')
+        self.auto('dotnet build -t:VSTest -p:VSTestNoBuild=true Tests.csproj')
+        self.assertEqual({}, self.state()['checks'])
+        for command in (
+            ['dotnet', 'build', '/t:VSTest'],
+            ['dotnet', 'msbuild', '-t:VSTest', '-p:VSTestNoBuild=true', 'Tests.csproj'],
+            ['dotnet', 'msbuild', '-target:Clean;VSTest'],
+            ['msbuild', '/target:Build,VSTest'],
+            ['msbuild', '-target', 'VSTest'],
+        ):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'VSTest'):
+                v.execution_kind('csharp-compile', command, self.root)
+        self.auto('dotnet build -t:Build Tests.csproj')
+        self.assertEqual('pass', self.state()['check_results']['csharp-compile']['outcome'])
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_direct_and_delegated_csharp_test_use_the_same_evidence(self):
+        self.edit('Assets/Code.cs')
+        for flags, code, output, expected_code, expected in (
+            (['test'], 0, 'No test is available.', 2, 'unavailable'),
+            (['test', '--no-build'], 0, VSTEST_SUCCESS, 2, 'unavailable'),
+            (['vstest', 'bin/Code.Tests.dll'], 0, VSTEST_SUCCESS, 2, 'unavailable'),
+            (['test', '--no-build'], 7, '', 7, 'fail'),
+            (['test'], 0, VSTEST_SUCCESS, 0, 'pass'),
+        ):
+            with self.subTest(flags=flags, expected=expected):
+                with patch.object(v, 'run_dotnet_test', return_value=(code, output)):
+                    direct_id = self.pre('python check.py --kind csharp-test')
+                    direct_code, direct_output, _ = self.run_csharp_check(['dotnet', *flags])
+                    self.post(direct_id, 'python check.py --kind csharp-test',
+                              {'exit_code': direct_code, 'output': direct_output})
+                    self.assertEqual(expected, self.state()['check_results']['csharp-test']['outcome'])
+                    delegated_code, _, receipt = self.run_csharp_check(['dotnet', *flags], delegated=True)
+                self.assertEqual(expected_code, direct_code)
+                self.assertEqual(expected_code, delegated_code)
+                self.assertEqual(0, self.import_receipt(receipt).returncode)
+                self.assertEqual(expected, self.state()['check_results']['csharp-test']['outcome'])
+        self.assertEqual({}, self.call('Stop'))
+
+    def test_legacy_csharp_pass_receipts_cannot_satisfy_current_changes(self):
+        self.edit('Assets/Code.cs')
+        command = 'python check.py --kind csharp-test'
+        id_ = self.pre(command)
+        with patch.object(v, 'run_dotnet_test', return_value=(0, VSTEST_SUCCESS)):
+            _, output, direct = self.run_csharp_check(['dotnet', 'test'])
+            _, _, delegated = self.run_csharp_check(['dotnet', 'test'], delegated=True)
+        for receipt in (direct, delegated):
+            path = self.store / 'receipts' / (receipt + '.json')
+            data = json.loads(path.read_bytes())
+            data.pop('csharp_test_verified')
+            path.write_text(json.dumps(data))
+        self.post(id_, command, {'exit_code': 0, 'output': output})
+        self.assertEqual({}, self.state()['checks'])
+        self.assertEqual(2, self.import_receipt(delegated).returncode)
+        self.assertIn('csharp-code:missing', self.call('Stop')['reason'])
+
+    def test_unity_receipt_requires_a_fresh_report_with_passing_tests(self):
+        self.edit('Assets/Code.cs')
+        report = self.root / 'Temp' / 'editmode.xml'
+        report.parent.mkdir()
+        passed = '<test-run result="Passed" passed="1" failed="0" />'
+        report.write_text(passed)
+        earlier = time.time() - 60
+        os.utime(report, (earlier, earlier))
+        command = ['Unity.exe', '-projectPath', '.', '-runTests', '-testResults', 'Temp/editmode.xml']
+        for result, expected_code, expected in (
+            (None, 2, 'unavailable'),
+            ('<test-run result="Passed" passed="0" failed="0" />', 2, 'unavailable'),
+            (passed, 0, 'pass'),
+        ):
+            with self.subTest(result=result):
+                def run_unity(_):
+                    if result is not None:
+                        report.write_text(result)
+                    return 0
+                with patch.object(v.subprocess, 'call', side_effect=run_unity):
+                    code, _, receipt = self.run_csharp_check(command, delegated=True)
+                self.assertEqual(expected_code, code)
+                self.assertEqual(0, self.import_receipt(receipt).returncode)
+                self.assertEqual(expected, self.state()['check_results']['csharp-test']['outcome'])
 
     def test_unity_compile_inputs_invalidate_code_evidence(self):
         for index, name in enumerate(('Assets/Logic.asmdef', 'Assets/Tests.asmref', 'Packages/manifest.json', 'Packages/packages-lock.json')):
@@ -265,7 +431,8 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.auto(command)
                 self.assertEqual({}, self.state()['checks'])
-        self.auto('dotnet test --project="' + str(self.root / 'Local App' / 'Tests.csproj') + '" -c Debug')
+        self.auto('dotnet test --project="' + str(self.root / 'Local App' / 'Tests.csproj') + '" -c Debug',
+                  response={'exit_code': 0, 'output': VSTEST_SUCCESS})
         self.auto('pytest --rootdir=. "local tests" -q')
         self.assertEqual({}, self.call('Stop'))
 
@@ -301,6 +468,7 @@ class VerificationTests(unittest.TestCase):
             ('test', ['Unity.exe', '-runTests', '-projectPath', '../other']),
             ('test', ['Unity.exe', '-batchmode', '-quit', '-projectPath', '.']),
             ('csharp-test', ['Unity.exe', '-batchmode', '-quit', '-projectPath', '.']),
+            ('csharp-compile', ['Unity.exe', '-projectPath', '.', '-runTests']),
             ('unity', ['Unity', '-projectPath=' + str(self.base / 'Other Project')]),
             ('compile', ['Unity', '-projectPath', 'NestedProject']),
             ('compile', ['Unity', '-batchmode', '-quit']),
